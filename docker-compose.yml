@@ -1,0 +1,57 @@
+services:
+  central-api:
+    build:
+      context: ./central-api
+      dockerfile: Dockerfile
+    container_name: central_alerta_api
+    restart: unless-stopped
+    environment:
+      - DATABASE_URL=sqlite:////data/qostec_noc.db
+      - SECRET_KEY=${SECRET_KEY:-qostec-central-alerta-prod-secret}
+      - CORS_ORIGINS=${CORS_ORIGINS:-https://alerta.anauedesign.com.br,http://alerta.anauedesign.com.br,http://localhost:3000}
+      - LLM_PROVIDER=${LLM_PROVIDER:-openrouter}
+      - LLM_API_KEY=${LLM_API_KEY:-}
+      - LLM_MODEL=${LLM_MODEL:-meta-llama/llama-3.3-70b-instruct}
+      - LLM_BASE_URL=${LLM_BASE_URL:-}
+      - LLM_FALLBACK_PROVIDER=${LLM_FALLBACK_PROVIDER:-}
+      - LLM_FALLBACK_API_KEY=${LLM_FALLBACK_API_KEY:-}
+      - LLM_FALLBACK_MODEL=${LLM_FALLBACK_MODEL:-}
+      - LLM_FALLBACK_BASE_URL=${LLM_FALLBACK_BASE_URL:-}
+      - TELEGRAM_BOT_TOKEN=${TELEGRAM_BOT_TOKEN:-}
+      - TELEGRAM_ALLOWED_CHAT_IDS=${TELEGRAM_ALLOWED_CHAT_IDS:-}
+    volumes:
+      - central_alerta_data:/data
+    networks:
+      - central_alerta_net
+
+  dashboard:
+    build:
+      context: ./dashboard
+      dockerfile: Dockerfile
+      args:
+        INTERNAL_API_URL: http://central-api:8000
+    container_name: central_alerta_web
+    restart: unless-stopped
+    depends_on:
+      - central-api
+    environment:
+      - NODE_ENV=production
+      - PORT=3000
+      - HOSTNAME=0.0.0.0
+      - INTERNAL_API_URL=http://central-api:8000
+      - BASE_URL=https://alerta.anauedesign.com.br
+    ports:
+      - "${WEB_HOST_PORT:-3085}:3000"
+    networks:
+      - central_alerta_net
+      - npm
+
+volumes:
+  central_alerta_data:
+
+networks:
+  central_alerta_net:
+    driver: bridge
+  npm:
+    external: true
+    name: ${NPM_NETWORK:-nginx-proxy_default}

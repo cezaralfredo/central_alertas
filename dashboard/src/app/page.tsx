@@ -66,10 +66,10 @@ export default function HomePage() {
     return (
       <div className="rounded-xl border border-rose-500/40 bg-rose-950/30 p-6">
         <h2 className="text-lg font-semibold text-rose-300 flex items-center gap-2">
-          <AlertCircle className="h-5 w-5" /> Central API indisponível em localhost:8000
+          <AlertCircle className="h-5 w-5" /> Central API indisponível no momento
         </h2>
         <p className="text-sm text-slate-300 mt-2">
-          Inicie o backend FastAPI em <code className="text-rose-200">central-api/</code> para visualizar os postos e agentes de IA.
+          Verifique se o serviço <code className="text-rose-200">central-api</code> está em execução para visualizar os postos e agentes de IA.
         </p>
         <button onClick={load} className="mt-4 px-4 py-2 rounded-lg bg-slate-800 hover:bg-slate-700 text-sm">
           Tentar novamente
