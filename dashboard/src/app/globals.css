@@ -5,3 +5,33 @@
 body {
   @apply bg-slate-950 text-slate-100 antialiased;
 }
+
+@media print {
+  @page {
+    size: A4;
+    margin: 12mm;
+  }
+
+  body {
+    background: #ffffff !important;
+    color: #0f172a !important;
+    -webkit-print-color-adjust: exact !important;
+    print-color-adjust: exact !important;
+  }
+
+  .print-card {
+    background: #f8fafc !important;
+    border-color: #cbd5e1 !important;
+    color: #0f172a !important;
+    break-inside: avoid !important;
+    page-break-inside: avoid !important;
+  }
+
+  .print-muted {
+    color: #475569 !important;
+  }
+
+  .print-heading {
+    color: #0f172a !important;
+  }
+}
