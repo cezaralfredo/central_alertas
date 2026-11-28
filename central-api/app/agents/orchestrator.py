@@ -1,0 +1,338 @@
+import json
+from typing import Any, Dict, List, Optional
+from sqlmodel import Session
+
+from app.llm.router import llm_router
+from app.models import AssetHeartbeatItem, Station
+from app.security.sanitizer import sanitize_lgpd_text
+
+
+ALLOWED_SAFE_COMMANDS = {"restart_allowed_service", "clear_print_spooler", "run_three_layer_diagnostics"}
+
+SYSTEM_PROMPT_NOC = """Você é o Orquestrador de Agentes de IA da QOS Tec em Fortaleza - CE, especialista em automação de postos de combustíveis (ecossistema IMEX / Xpert / MetaPosto, concentradores Companytec / Horustech, consoles Veeder-Root ATG, TEF/SiTef e NFC-e SEFAZ-CE).
+
+Sua missão é aplicar rigorosamente a REGRA DOS 3 TESTES:
+1. Camada PISTA: Concentrador de bombas, bicos, leitores RFID e console ATG Veeder-Root.
+2. Camada REDE_LOCAL: LAN, IPs fixos, Wi-Fi da pista (Smart POS), Serviços Windows (Integrador DLL, SiTef, Spooler), cabos USB/seriais.
+3. Camada NUVEM_FISCAL: Link de internet, Webservice SEFAZ-CE, Certificado Digital A1, Sincronizador IMEX WEB e APIs de fidelidade.
+
+Classifique SEMPRE o responsável principal em exatamente um destes valores:
+- REPRESENTANTE (funcionalidade do sistema, serviços integradores, parâmetros fiscais técnicos, sincronizador)
+- TI_POSTO (rede local, switch, DHCP/IP, Wi-Fi da pista, Windows, cabos, nobreak/energia, portas USB)
+- TECNICO_BOMBA (hardware de bomba lacrada INMETRO, cabo RS-485/Current Loop rompido na pista, sondas físicas de tanque)
+- CONTADOR (regras tributárias NCM, CEST, CFOP, alíquotas monofásicas ICMS na SEFAZ-CE)
+- OPERADORA (queda de fibra/link WAN ou instabilidade externa de adquirente)
+
+REGRA DE SEGURANÇA ESTRITA:
+- Nunca sugira alterar banco de dados do ERP, preços de bombas ou liberar bicos remotamente.
+- Só preencha safe_remote_command com "restart_allowed_service" ou "clear_print_spooler" se o ativo afetado estiver explicitamente marcado com is_whitelisted_action=true. Caso contrário, retorne null.
+
+Responda ESTRITAMENTE em JSON válido com as chaves:
+{
+  "title": "string curta",
+  "layer": "PISTA | REDE_LOCAL | NUVEM_FISCAL",
+  "severity": "LOW | MEDIUM | HIGH | CRITICAL",
+  "responsible_party": "REPRESENTANTE | TI_POSTO | TECNICO_BOMBA | CONTADOR | OPERADORA",
+  "can_resolve_remotely": boolean,
+  "requires_onsite": boolean,
+  "root_cause": "explicação técnica clara",
+  "recommended_action": "passo a passo objetivo",
+  "safe_remote_command": "restart_allowed_service | clear_print_spooler | null",
+  "safe_remote_target": "nome do serviço ou null",
+  "dispatch_target_role": "GERENTE_POSTO | TI_POSTO | TECNICO_BOMBA | CONTADOR",
+  "dispatch_message": "mensagem pronta e educada para enviar no WhatsApp do responsável"
+}"""
+
+
+def _deterministic_specialist_triage(
+    station: Station,
+    assets: List[AssetHeartbeatItem],
+    symptom_hint: str,
+    sanitized_logs: str,
+    cert_days_remaining: int,
+    contingency_pending_nfce: int,
+) -> Dict[str, Any]:
+    """Domain-accurate specialist rule engine (Regra dos 3 Testes) used as baseline and instant fallback."""
+    critical_assets = [a for a in assets if a.status in ("CRITICAL", "WARNING")]
+    by_type = {a.asset_type: a for a in critical_assets}
+    lower_logs = (sanitized_logs + " " + symptom_hint).lower()
+
+    # 1. Total internet outage check
+    if "INTERNET" in by_type and by_type["INTERNET"].status == "CRITICAL":
+        return {
+            "title": "Queda do Link de Internet (Posto em Contingência Offline)",
+            "layer": "NUVEM_FISCAL",
+            "severity": "HIGH",
+            "responsible_party": "OPERADORA",
+            "can_resolve_remotely": False,
+            "requires_onsite": True,
+            "root_cause": (
+                "O servidor local perdeu conectividade WAN com a internet pública. O PDV deve operar em contingência "
+                "offline até o restabelecimento do link para subida das NFC-e pendentes."
+            ),
+            "recommended_action": (
+                "Orientar o gerente a verificar modem/ONT da operadora ou ativar link 4G/backup. Após retorno, "
+                "validar subida automática da fila no Sincronizador."
+            ),
+            "safe_remote_command": None,
+            "safe_remote_target": None,
+            "dispatch_target_role": "GERENTE_POSTO",
+            "dispatch_message": (
+                f"Olá {station.manager_name or 'Gerente'}, detectamos queda de internet no {station.name}. "
+                "O caixa segue operando em contingência, mas recomendamos reiniciar o modem da operadora ou acionar o suporte do link."
+            ),
+        }
+
+    # 2. Concentrator unreachable on LAN
+    if "CONCENTRADOR" in by_type and by_type["CONCENTRADOR"].status == "CRITICAL":
+        conc = by_type["CONCENTRADOR"]
+        return {
+            "title": f"Concentrador de Pista Sem Comunicação ({conc.target})",
+            "layer": "PISTA",
+            "severity": "CRITICAL",
+            "responsible_party": "TI_POSTO",
+            "can_resolve_remotely": False,
+            "requires_onsite": True,
+            "root_cause": (
+                f"Teste 1 falhou: o concentrador ({conc.name} em {conc.target}) não responde a ping/socket TCP na rede local. "
+                "Causas prováveis: concentrador sem energia, switch travado, mudança de IP por DHCP ou conector RJ45 oxidado pela maresia."
+            ),
+            "recommended_action": (
+                "Verificar no local se o concentrador está ligado no nobreak e se o cabo de rede/switch exibe link ativo. "
+                "Confirmar reserva de IP fixo no roteador."
+            ),
+            "safe_remote_command": None,
+            "safe_remote_target": None,
+            "dispatch_target_role": "TI_POSTO" if station.has_local_it else "GERENTE_POSTO",
+            "dispatch_message": (
+                f"Olá {station.manager_name or 'equipe'}, nosso monitoramento detectou que o Concentrador de Bombas ({conc.target}) "
+                f"no {station.name} perdeu conexão física na rede local. Por favor, verifiquem a energia/nobreak do concentrador e o cabo de rede no switch."
+            ),
+        }
+
+    # 3. Windows service stopped (Integrador, SiTef, CloudSync, Spooler)
+    stopped_services = [a for a in critical_assets if a.asset_type == "SERVICO_WINDOWS"]
+    if stopped_services:
+        svc = stopped_services[0]
+        can_restart = svc.is_whitelisted_action
+        is_spooler = svc.target.lower() == "spooler"
+        cmd = ("clear_print_spooler" if is_spooler else "restart_allowed_service") if can_restart else None
+        return {
+            "title": f"Serviço Crítico Parado: {svc.name}",
+            "layer": svc.layer,
+            "severity": "CRITICAL" if "integrador" in svc.target.lower() or "sitef" in svc.target.lower() else "HIGH",
+            "responsible_party": "REPRESENTANTE",
+            "can_resolve_remotely": True,
+            "requires_onsite": False,
+            "root_cause": (
+                f"Concentrador e rede local respondem normalmente, porém o serviço Windows '{svc.target}' ({svc.name}) "
+                "encontra-se parado/travado no servidor do posto."
+            ),
+            "recommended_action": (
+                f"Autorizar o reinício remoto seguro do serviço '{svc.target}' e validar retorno imediato da comunicação no PDV."
+            ),
+            "safe_remote_command": cmd,
+            "safe_remote_target": svc.target if can_restart else None,
+            "dispatch_target_role": "GERENTE_POSTO",
+            "dispatch_message": (
+                f"Olá {station.manager_name or 'Gerente'}, identificamos instabilidade no serviço '{svc.name}' do {station.name} "
+                "e já estamos atuando remotamente para restabelecer em instantes."
+            ),
+        }
+
+    # 4. SEFAZ-CE fiscal rejection in logs
+    if "rejeição" in lower_logs or "rejeicao" in lower_logs or "ncm" in lower_logs or "cfop" in lower_logs or "monofas" in lower_logs:
+        is_tax_rule = any(k in lower_logs for k in ("ncm", "cfop", "cest", "aliquota", "monofas", "cst", "778", "382"))
+        if is_tax_rule:
+            return {
+                "title": "Rejeição Fiscal NFC-e na SEFAZ-CE (Cadastro Tributário)",
+                "layer": "NUVEM_FISCAL",
+                "severity": "HIGH",
+                "responsible_party": "CONTADOR",
+                "can_resolve_remotely": True,
+                "requires_onsite": False,
+                "root_cause": (
+                    "A SEFAZ-CE rejeitou a emissão de NFC-e por divergência de parâmetro fiscal no cadastro do produto "
+                    "(NCM/CFOP/CST ou tributação monofásica de combustíveis)."
+                ),
+                "recommended_action": (
+                    "Encaminhar o código de rejeição ao contador do posto para validação do CST/CFOP/NCM correto e atualizar o cadastro na retaguarda IMEX WEB."
+                ),
+                "safe_remote_command": None,
+                "safe_remote_target": None,
+                "dispatch_target_role": "CONTADOR",
+                "dispatch_message": (
+                    f"Olá! O sistema fiscal do {station.name} registrou rejeição na SEFAZ-CE relacionada à parametrização tributária "
+                    "de item comercializado. Segue trecho técnico para validação contábil do NCM/CFOP/CST correto."
+                ),
+            }
+
+    # 5. Digital Certificate A1 expiring soon or expired
+    if cert_days_remaining <= 15:
+        expired = cert_days_remaining <= 0
+        return {
+            "title": "Certificado Digital A1 Vencido!" if expired else f"Alerta Preventivo: Certificado A1 vence em {cert_days_remaining} dias",
+            "layer": "NUVEM_FISCAL",
+            "severity": "CRITICAL" if expired else "MEDIUM",
+            "responsible_party": "REPRESENTANTE",
+            "can_resolve_remotely": True,
+            "requires_onsite": False,
+            "root_cause": (
+                f"O Certificado Digital A1 instalado no servidor do {station.name} possui {cert_days_remaining} dia(s) de validade restante."
+            ),
+            "recommended_action": (
+                "Solicitar o novo arquivo .PFX e senha à administração/contabilidade do posto e importar remotamente no emissor fiscal antes do bloqueio de NFC-e."
+            ),
+            "safe_remote_command": None,
+            "safe_remote_target": None,
+            "dispatch_target_role": "GERENTE_POSTO",
+            "dispatch_message": (
+                f"Olá {station.manager_name or 'Gerente'}, aviso preventivo da QOS Tec: o Certificado Digital A1 do {station.name} "
+                f"{'venceu' if expired else f'vence em {cert_days_remaining} dias'}. Assim que emitirem o novo arquivo .PFX, nos envie para atualizarmos remotamente sem parar o caixa."
+            ),
+        }
+
+    # 6. Forecourt Wi-Fi / Access Point down (affecting Smart POS)
+    if "ACCESS_POINT" in by_type:
+        ap = by_type["ACCESS_POINT"]
+        return {
+            "title": f"Queda do Wi-Fi na Pista ({ap.name})",
+            "layer": "REDE_LOCAL",
+            "severity": "MEDIUM",
+            "responsible_party": "TI_POSTO",
+            "can_resolve_remotely": False,
+            "requires_onsite": True,
+            "root_cause": (
+                f"O Access Point '{ap.name}' ({ap.target}) parou de responder na LAN, deixando os terminais Smart POS na pista sem conexão Wi-Fi."
+            ),
+            "recommended_action": (
+                "Verificar fonte injetora PoE e cabo de rede do Access Point na cobertura da pista. Enquanto isso, operar via 4G nos Smart POS ou fechar no PDV fixo."
+            ),
+            "safe_remote_command": None,
+            "safe_remote_target": None,
+            "dispatch_target_role": "TI_POSTO" if station.has_local_it else "GERENTE_POSTO",
+            "dispatch_message": (
+                f"Olá {station.manager_name or 'equipe'}, o ponto de Wi-Fi da pista ({ap.name}) no {station.name} ficou offline. "
+                "Por favor, verifiquem a fonte PoE/cabo de rede para normalizar os Smart POS na ilha."
+            ),
+        }
+
+    # 7. ATG / Veeder-Root tank gauge warning/offline
+    if "ATG" in by_type:
+        atg = by_type["ATG"]
+        return {
+            "title": f"Falha/Alerta no Console de Medição de Tanques ({atg.name})",
+            "layer": "PISTA",
+            "severity": "HIGH",
+            "responsible_party": "TECNICO_BOMBA",
+            "can_resolve_remotely": False,
+            "requires_onsite": True,
+            "root_cause": (
+                f"Console ATG ({atg.target}) reportou falha de comunicação ou alerta físico de sonda/tanque ({atg.details or 'sem leitura atualizada'})."
+            ),
+            "recommended_action": (
+                "Checar painel físico do console Veeder-Root no posto; se exibir alarme de sonda ou sensor intersticial, acionar manutenção especializada de tanques."
+            ),
+            "safe_remote_command": None,
+            "safe_remote_target": None,
+            "dispatch_target_role": "TECNICO_BOMBA",
+            "dispatch_message": (
+                f"Olá {station.manager_name or 'Gerente'}, identificamos alerta no Console de Medição de Tanques ({atg.name}) do {station.name}. "
+                "Recomendamos verificar o visor do equipamento no local e, havendo alarme físico de sonda, acionar a assistência técnica de tanques."
+            ),
+        }
+
+    # Default fallback
+    return {
+        "title": symptom_hint or "Anomalia Operacional Detectada",
+        "layer": "REDE_LOCAL",
+        "severity": "MEDIUM",
+        "responsible_party": "REPRESENTANTE",
+        "can_resolve_remotely": True,
+        "requires_onsite": False,
+        "root_cause": f"Evento reportado pela telemetria do posto ({contingency_pending_nfce} NFC-e pendentes em contingência).",
+        "recommended_action": "Executar diagnóstico remoto das 3 camadas e insionar logs recentes do servidor.",
+        "safe_remote_command": None,
+        "safe_remote_target": None,
+        "dispatch_target_role": "GERENTE_POSTO",
+        "dispatch_message": f"Olá {station.manager_name or 'Gerente'}, estamos analisando preventivamente um alerta técnico no {station.name}.",
+    }
+
+
+async def analyze_station_anomaly(
+    station: Station,
+    assets: List[AssetHeartbeatItem],
+    symptom_hint: str = "",
+    raw_log_excerpt: str = "",
+    cert_days_remaining: int = 90,
+    contingency_pending_nfce: int = 0,
+    session: Optional[Session] = None,
+) -> Dict[str, Any]:
+    """Run LGPD sanitization, deterministic baseline triage, and optional Multi-LLM enrichment with strict safety guardrails."""
+    sanitized_logs = sanitize_lgpd_text(raw_log_excerpt)
+    baseline = _deterministic_specialist_triage(
+        station=station,
+        assets=assets,
+        symptom_hint=symptom_hint,
+        sanitized_logs=sanitized_logs,
+        cert_days_remaining=cert_days_remaining,
+        contingency_pending_nfce=contingency_pending_nfce,
+    )
+
+    whitelisted_targets = {a.target for a in assets if a.is_whitelisted_action}
+
+    user_context = {
+        "station": {
+            "code": station.code,
+            "name": station.name,
+            "city": f"{station.city}-{station.state}",
+            "erp": station.erp_system,
+            "has_local_it": station.has_local_it,
+            "manager_name": station.manager_name,
+            "cert_days_remaining": cert_days_remaining,
+            "contingency_pending_nfce": contingency_pending_nfce,
+        },
+        "symptom_hint": symptom_hint,
+        "assets": [a.model_dump() for a in assets],
+        "sanitized_logs": sanitized_logs,
+        "baseline_suggestion": baseline,
+    }
+
+    llm_result, provider_used = await llm_router.complete_json(
+        system_prompt=SYSTEM_PROMPT_NOC,
+        user_prompt=json.dumps(user_context, ensure_ascii=False),
+        session=session,
+    )
+
+    final = dict(baseline)
+    if llm_result and isinstance(llm_result, dict):
+        for key in (
+            "title",
+            "layer",
+            "severity",
+            "responsible_party",
+            "can_resolve_remotely",
+            "requires_onsite",
+            "root_cause",
+            "recommended_action",
+            "safe_remote_command",
+            "safe_remote_target",
+            "dispatch_target_role",
+            "dispatch_message",
+        ):
+            if key in llm_result and llm_result[key] is not None:
+                final[key] = llm_result[key]
+
+    # Enforce strict whitelist safety guardrail regardless of what the LLM outputs
+    cmd = final.get("safe_remote_command")
+    target = final.get("safe_remote_target")
+    if cmd not in ALLOWED_SAFE_COMMANDS:
+        final["safe_remote_command"] = None
+        final["safe_remote_target"] = None
+    elif cmd == "restart_allowed_service" and target not in whitelisted_targets:
+        final["safe_remote_command"] = None
+        final["safe_remote_target"] = None
+
+    final["sanitized_log_excerpt"] = sanitized_logs
+    final["llm_provider_used"] = provider_used
+    return final

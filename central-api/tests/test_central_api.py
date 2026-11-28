@@ -1,0 +1,151 @@
+import os
+import pytest
+from fastapi.testclient import TestClient
+from sqlmodel import SQLModel, Session, create_engine
+from sqlmodel.pool import StaticPool
+
+os.environ["DATABASE_URL"] = "sqlite://"
+
+from app.database import get_session
+from app.llm.router import PROVIDER_PRESETS, extract_json_object
+from app.main import app
+from app.security.sanitizer import sanitize_lgpd_text
+from app.services.seed import seed_initial_data
+
+
+@pytest.fixture()
+def client():
+    test_engine = create_engine(
+        "sqlite://",
+        connect_args={"check_same_thread": False},
+        poolclass=StaticPool,
+    )
+    SQLModel.metadata.create_all(test_engine)
+    with Session(test_engine) as session:
+        seed_initial_data(session)
+
+    def override_session():
+        with Session(test_engine) as s:
+            yield s
+
+    app.dependency_overrides[get_session] = override_session
+    with TestClient(app) as tc:
+        yield tc
+    app.dependency_overrides.clear()
+
+
+def test_lgpd_sanitizer_masks_sensitive_fields():
+    raw = (
+        "Cliente CPF 123.456.789-00 pagou com cartao 4532 1111 2222 3333 "
+        "Chave=23261112345678000199650010000123451000123456 token=supersecret999"
+    )
+    sanitized = sanitize_lgpd_text(raw)
+    assert "123.456.789-00" not in sanitized
+    assert "***.***.***-**" in sanitized
+    assert "4532 1111 2222 3333" not in sanitized
+    assert "[CARTAO_MASCARADO]" in sanitized
+    assert "supersecret999" not in sanitized
+    assert "[CHAVE_MASCARADA]" in sanitized
+
+
+def test_multi_llm_presets_and_json_extractor():
+    for required in ("openrouter", "nvidia", "opencode", "gemini", "openai", "custom"):
+        assert required in PROVIDER_PRESETS
+    fenced = 'Aqui está:\n```json\n{"status": "ok", "layer": "PISTA"}\n```'
+    parsed = extract_json_object(fenced)
+    assert parsed["status"] == "ok"
+    assert parsed["layer"] == "PISTA"
+
+
+def test_overview_and_stations_seeded(client: TestClient):
+    resp = client.get("/api/v1/overview")
+    assert resp.status_code == 200
+    body = resp.json()
+    assert body["kpis"]["total_stations"] == 4
+    assert body["kpis"]["pending_approvals"] >= 1
+
+
+def test_simulator_and_human_in_the_loop_approval_flow(client: TestClient):
+    stations = client.get("/api/v1/stations").json()
+    aldeota = next(s for s in stations if s["code"] == "POSTO-ALDEOTA-01")
+
+    # 1) Simulate Integrador stopped (should belong to REPRESENTANTE and create PENDING approval)
+    sim_resp = client.post(
+        "/api/v1/incidents/simulate",
+        json={"station_id": aldeota["id"], "scenario": "integrador_stopped"},
+    )
+    assert sim_resp.status_code == 200
+    sim_data = sim_resp.json()
+    assert sim_data["incident"]["responsible_party"] == "REPRESENTANTE"
+    assert sim_data["incident"]["layer"] == "REDE_LOCAL"
+    assert "123.456.789-00" not in sim_data["incident"]["sanitized_log_excerpt"]
+    assert sim_data["approval"] is not None
+    approval_id = sim_data["approval"]["id"]
+
+    # 2) Approve action
+    ap_resp = client.post(
+        f"/api/v1/approvals/{approval_id}/approve",
+        json={"decided_by": "Gerânio (Fortaleza)", "channel": "DASHBOARD"},
+    )
+    assert ap_resp.status_code == 200
+    assert ap_resp.json()["approval"]["status"] == "APPROVED"
+
+    # 3) Edge agent polls pending command and reports execution result
+    cmds = client.get(
+        "/api/v1/edge/commands",
+        params={"station_code": "POSTO-ALDEOTA-01", "api_key": "qos-demo-aldeota-key"},
+    ).json()
+    assert len(cmds) == 1
+    token = cmds[0]["approval_token"]
+
+    res_resp = client.post(
+        "/api/v1/edge/commands/result",
+        json={"approval_token": token, "success": True, "output": "Serviço reiniciado com sucesso."},
+    )
+    assert res_resp.status_code == 200
+    assert res_resp.json()["status"] == "EXECUTED"
+
+
+def test_sefaz_tax_rejection_classified_to_accountant(client: TestClient):
+    stations = client.get("/api/v1/stations").json()
+    maraponga = next(s for s in stations if s["code"] == "POSTO-MARAPONGA-04")
+    sim_resp = client.post(
+        "/api/v1/incidents/simulate",
+        json={"station_id": maraponga["id"], "scenario": "sefaz_rejection"},
+    )
+    assert sim_resp.status_code == 200
+    inc = sim_resp.json()["incident"]
+    assert inc["responsible_party"] == "CONTADOR"
+    assert inc["layer"] == "NUVEM_FISCAL"
+    assert sim_resp.json()["approval"] is None
+
+
+def test_edge_heartbeat_triggers_incident_on_new_failure(client: TestClient):
+    hb_resp = client.post(
+        "/api/v1/edge/heartbeat",
+        json={
+            "station_code": "POSTO-ALDEOTA-01",
+            "api_key": "qos-demo-aldeota-key",
+            "cert_days_remaining": 60,
+            "disk_free_pct": 70.0,
+            "contingency_pending_nfce": 0,
+            "assets": [
+                {
+                    "name": "Concentrador Horustech Pista",
+                    "asset_type": "CONCENTRADOR",
+                    "layer": "PISTA",
+                    "target": "192.168.1.50:1771",
+                    "status": "CRITICAL",
+                    "latency_ms": None,
+                    "is_whitelisted_action": False,
+                    "details": "Timeout TCP",
+                }
+            ],
+            "log_excerpt": "Falha ao conectar concentrador CPF=111.222.333-44",
+        },
+    )
+    assert hb_resp.status_code == 200
+    data = hb_resp.json()
+    assert data["incident_triggered"] is True
+    assert data["incident_id"] is not None
+

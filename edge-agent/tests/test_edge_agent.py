@@ -1,0 +1,55 @@
+import pytest
+
+from agent.collectors.log_sanitizer import sanitize_log_text
+from agent.config import load_edge_config
+from agent.mcp_server import (
+    configure_mcp_runtime,
+    restart_allowed_service,
+    run_three_layer_diagnostics,
+)
+
+
+def test_edge_config_loads_example():
+    cfg = load_edge_config()
+    assert cfg.station_code == "POSTO-ALDEOTA-01"
+    assert "ImexIntegradorPista" in cfg.allowed_restart_services
+
+
+def test_three_layer_diagnostics_in_simulator_mode():
+    cfg = load_edge_config()
+    configure_mcp_runtime(cfg, simulate=True)
+
+    healthy = run_three_layer_diagnostics()
+    assert healthy["three_layer_summary"]["test_1_pista"] == "OK"
+    assert healthy["three_layer_summary"]["test_2_rede_local"] == "OK"
+    assert healthy["three_layer_summary"]["test_3_nuvem_sefaz"] == "OK"
+
+    degraded = run_three_layer_diagnostics(
+        simulated_failures=["CONCENTRADOR"],
+        simulated_stopped_services=["ImexIntegradorPista"],
+    )
+    assert degraded["three_layer_summary"]["test_1_pista"] == "FAILURE"
+    assert degraded["three_layer_summary"]["test_2_rede_local"] == "FAILURE"
+
+
+def test_mcp_whitelist_and_approval_token_guardrails():
+    cfg = load_edge_config()
+    configure_mcp_runtime(cfg, simulate=True)
+
+    # Reject missing/short approval token
+    with pytest.raises(PermissionError):
+        restart_allowed_service("ImexIntegradorPista", approval_token="")
+
+    # Reject service outside whitelist (e.g., Windows Defender or SQL Server)
+    with pytest.raises(PermissionError):
+        restart_allowed_service("MSSQLSERVER", approval_token="valid-approval-token-12345")
+
+    # Allow whitelisted service with valid approval token
+    out = restart_allowed_service("ImexIntegradorPista", approval_token="valid-approval-token-12345")
+    assert "reiniciado" in out.lower()
+
+
+def test_edge_log_sanitizer():
+    masked = sanitize_log_text("CPF=012.345.678-99 api_key=minhachavesecreta")
+    assert "012.345.678-99" not in masked
+    assert "minhachavesecreta" not in masked

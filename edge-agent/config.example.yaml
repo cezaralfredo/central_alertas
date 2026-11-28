@@ -1,0 +1,66 @@
+station_code: "POSTO-ALDEOTA-01"
+station_name: "Posto Aldeota Matriz"
+central_url: "http://localhost:8000"
+api_key: "qos-demo-aldeota-key"
+interval_seconds: 30
+
+forecourt_targets:
+  - name: "Concentrador Horustech Pista"
+    asset_type: "CONCENTRADOR"
+    layer: "PISTA"
+    host: "192.168.1.50"
+    port: 1771
+  - name: "Console ATG Veeder-Root TLS-350"
+    asset_type: "ATG"
+    layer: "PISTA"
+    host: "192.168.1.55"
+    port: 10001
+  - name: "Access Point Ilha 01 (UniFi)"
+    asset_type: "ACCESS_POINT"
+    layer: "REDE_LOCAL"
+    host: "192.168.1.60"
+    port: 80
+  - name: "Impressora Termica Caixa 01"
+    asset_type: "IMPRESSORA"
+    layer: "REDE_LOCAL"
+    host: "192.168.1.70"
+    port: 9100
+
+cloud_targets:
+  - name: "SEFAZ-CE NFC-e Webservice"
+    asset_type: "SEFAZ"
+    layer: "NUVEM_FISCAL"
+    host: "nfce.sefaz.ce.gov.br"
+    port: 443
+  - name: "Internet / DNS Publico"
+    asset_type: "INTERNET"
+    layer: "NUVEM_FISCAL"
+    host: "1.1.1.1"
+    port: 53
+
+monitored_services:
+  - service_name: "ImexIntegradorPista"
+    display_name: "Servico Integrador Concentrador (DLL)"
+    layer: "REDE_LOCAL"
+  - service_name: "SiTefService"
+    display_name: "Gerenciador TEF / SiTef"
+    layer: "REDE_LOCAL"
+  - service_name: "ImexCloudSync"
+    display_name: "Sincronizador Retaguarda IMEX WEB"
+    layer: "NUVEM_FISCAL"
+  - service_name: "Spooler"
+    display_name: "Spooler de Impressao Windows"
+    layer: "REDE_LOCAL"
+
+# Whitelist ESTRITA: apenas servicos listados aqui podem ser reiniciados mediante token de aprovacao
+allowed_restart_services:
+  - "ImexIntegradorPista"
+  - "SiTefService"
+  - "ImexCloudSync"
+  - "Spooler"
+
+certificate_pfx_path: ""
+simulated_cert_days_remaining: 42
+log_files:
+  sefaz: "./sample_logs/sefaz_nfce.log"
+  integrador: "./sample_logs/integrador_pista.log"
