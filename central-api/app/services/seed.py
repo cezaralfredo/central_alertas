@@ -2,11 +2,197 @@ import secrets
 from sqlmodel import Session, select
 
 from app.llm.router import PROVIDER_PRESETS
-from app.models import ActionApproval, Incident, LLMProviderConfig, MonitoredAsset, Station, utcnow
+from app.models import (
+    ActionApproval,
+    Incident,
+    KnowledgeArticle,
+    LLMProviderConfig,
+    MonitoredAsset,
+    Station,
+    utcnow,
+)
+
+
+def _seed_knowledge_articles(session: Session) -> None:
+    if session.exec(select(KnowledgeArticle)).first():
+        return
+
+    articles = [
+        KnowledgeArticle(
+            title="Concentrador Companytec / Horustech — Bico não sobe abastecimento ou sem resposta",
+            category="CONCENTRADOR",
+            equipment_brand="Companytec / Horustech",
+            tags="horustech, cbc, companytec, bico, rs-485, loop de corrente, icom, manual",
+            symptom_keywords="bico nao libera abastecimento nao sobe concentrador offline timeout 1771",
+            scope_owner="TI_POSTO",
+            solution_steps=(
+                "1. Teste ping e socket TCP no IP fixo do concentrador (ex: 192.168.1.50 porta 1771).\n"
+                "2. Se NÃO responder ping: falha física/LAN — peça ao TI/gerente do posto para checar nobreak, switch e cabo RJ45 (oxidação por maresia é comum em Fortaleza).\n"
+                "3. Se responder ping mas todos os bicos falharem no PDV: verifique e reinicie o serviço 'ImexIntegradorPista' (DLL) no servidor (Escopo Representante).\n"
+                "4. Se apenas 1 bico/bomba não responde no concentrador: verifique se a chave da bomba foi virada para 'Manual' ou acione a Assistência Técnica Credenciada de Bombas (lacre INMETRO / placa ICOM / RS-485)."
+            ),
+        ),
+        KnowledgeArticle(
+            title="Identificador de Frentista RFID (Identfid / EZID) — Cartão não libera bomba",
+            category="CONCENTRADOR",
+            equipment_brand="Companytec Identfid / Geral",
+            tags="rfid, frentista, cartao, tag, identfid, bloqueio bomba",
+            symptom_keywords="frentista encosta cartao tag rfid bomba nao libera bloqueada",
+            scope_owner="REPRESENTANTE",
+            solution_steps=(
+                "1. Peça para testar outro cartão RFID sabidamente ativo na mesma bomba.\n"
+                "2. Se outro cartão funcionar: o problema é apenas de cadastro/turno ou tag danificado — confira no IMEX WEB / Retaguarda se o frentista está ativo e reenvie a carga de cartões para a memória do concentrador.\n"
+                "3. Se NENHUM cartão ler naquela ilha: falha física no leitor RFID da bomba ou cabeamento RS-485 — escale para manutenção de pista/bombas."
+            ),
+        ),
+        KnowledgeArticle(
+            title="Medidor de Tanques Veeder-Root (TLS-350 / TLS-450) — Sem leitura ou Alarme Ambiental",
+            category="ATG_TANQUES",
+            equipment_brand="Gilbarco Veeder-Root",
+            tags="veeder-root, tls-350, tls-450, atg, tanque, lmc, porta 10001, sonda, agua",
+            symptom_keywords="tanque sem leitura veeder root atg alarme vazamento agua lmc divergencia",
+            scope_owner="TECNICO_BOMBA",
+            solution_steps=(
+                "1. Teste conectividade TCP na porta do console (geralmente IP fixo porta 10001).\n"
+                "2. Se a porta TCP responder: confira o mapeamento de tanques no sistema IMEX para geração do LMC (Escopo Representante).\n"
+                "3. Se o visor físico do Veeder-Root exibir alarme de Sonda, Água Alta ou Sensor Intersticial: NÃO altere calibração — acione imediatamente a equipe especializada de manutenção de tanques/ATG."
+            ),
+        ),
+        KnowledgeArticle(
+            title="SEFAZ-CE NFC-e — Rejeições Tributárias de Combustíveis (ICMS Monofásico, NCM e CFOP)",
+            category="SEFAZ_CE",
+            equipment_brand="SEFAZ-CE / IMEX Fiscal",
+            tags="sefaz-ce, nfce, rejeicao, 778, icms monofasico, cst 61, cfop 5656, ncm, certificado a1",
+            symptom_keywords="rejeicao sefaz nfce ncm cfop cst monofasico gasolina diesel etanol certificado vencido",
+            scope_owner="CONTADOR",
+            solution_steps=(
+                "1. Verifique o código exato da rejeição no XML/log sanitizado.\n"
+                "2. Se for erro de Certificado Digital expirado ou relógio do Windows adiantado/atrasado (>5 min): ajuste NTP/horário ou importe o novo arquivo .PFX (Escopo Representante / TI).\n"
+                "3. Se for rejeição de NCM (ex: 27101259 Gasolina, 27101921 Diesel), CFOP (ex: 5656 venda de combustível a consumidor final) ou CST de ICMS Monofásico (CST 61): encaminhe ao Contador do posto para validar a parametrização tributária vigente antes de alterar o cadastro."
+            ),
+        ),
+        KnowledgeArticle(
+            title="TEF / SiTef e Smart POS na Pista — Pinpad Travado vs Queda de Wi-Fi na Cobertura",
+            category="TEF_PAGAMENTOS",
+            equipment_brand="Fiserv SiTef / PayGo / Smart POS",
+            tags="tef, sitef, paygo, pinpad, smart pos, smart pay, wifi pista, porta com",
+            symptom_keywords="pinpad travado aguarde sitef erro smart pos lento sem sinal wifi ilha",
+            scope_owner="REPRESENTANTE",
+            solution_steps=(
+                "1. Caixa Fixo (Pinpad): verifique no Gerenciador de Dispositivos se a porta COM mudou por mau contato USB. Se a porta estiver OK, autorize o reinício do serviço 'SiTefService'.\n"
+                "2. Smart POS na Pista (Smart Pay): confira se o abastecimento aparece normalmente no PDV fixo do caixa.\n"
+                "3. Se aparece no caixa e falha só no Smart POS: verifique se o Access Point Wi-Fi da cobertura da pista está respondendo ping — cobertura metálica exige AP dedicado (Escopo TI do Posto)."
+            ),
+        ),
+        KnowledgeArticle(
+            title="IMEX WEB / Xpert / MetaPosto — Contingência Offline e Fechamento de Turno",
+            category="IMEX_SISTEMA",
+            equipment_brand="IMEX / Xpert / MetaPosto",
+            tags="imex web, xpert, metaposto, contingencia, offline, sincronizador, encerrante, turno",
+            symptom_keywords="contingencia fila notas presas sincronizador nuvem diferenca encerrante fechamento turno",
+            scope_owner="REPRESENTANTE",
+            solution_steps=(
+                "1. Após retorno de queda de internet, verifique se o serviço 'ImexCloudSync' está em execução.\n"
+                "2. Caso existam NFC-e presas em contingência há mais de 15 min com SEFAZ-CE online, reinicie o sincronizador ou dispare a transmissão do lote pendente.\n"
+                "3. Em divergência de encerrante no fechamento de turno: valide no log do concentrador se houve abastecimento em modo 'Manual' (fora da automação) durante manutenção na pista."
+            ),
+        ),
+    ]
+    for art in articles:
+        session.add(art)
+    session.commit()
+
+
+def create_standard_station_assets(
+    session: Session,
+    station_id: int,
+    concentrador_target: str = "192.168.1.50:1771",
+    atg_target: str = "192.168.1.55:10001",
+    ap_target: str = "192.168.1.60:80",
+    concentrador_status: str = "OK",
+    integrador_status: str = "OK",
+) -> None:
+    base_assets = [
+        MonitoredAsset(
+            station_id=station_id,
+            name="Concentrador Horustech Pista",
+            asset_type="CONCENTRADOR",
+            layer="PISTA",
+            target=concentrador_target,
+            status=concentrador_status,
+            latency_ms=None if concentrador_status != "OK" else 2.4,
+            details="Timeout TCP na LAN (verificar RJ45/energia)" if concentrador_status != "OK" else "Online - Bicos sincronizados",
+        ),
+        MonitoredAsset(
+            station_id=station_id,
+            name="Console ATG Veeder-Root TLS-350",
+            asset_type="ATG",
+            layer="PISTA",
+            target=atg_target,
+            status="OK",
+            latency_ms=3.1,
+            details="Tanques monitorados sem alarmes",
+        ),
+        MonitoredAsset(
+            station_id=station_id,
+            name="Serviço Integrador Concentrador (DLL)",
+            asset_type="SERVICO_WINDOWS",
+            layer="REDE_LOCAL",
+            target="ImexIntegradorPista",
+            status=integrador_status,
+            is_whitelisted_action=True,
+            details="Serviço parado (Stopped)" if integrador_status != "OK" else "Running",
+        ),
+        MonitoredAsset(
+            station_id=station_id,
+            name="Gerenciador TEF / SiTef",
+            asset_type="SERVICO_WINDOWS",
+            layer="REDE_LOCAL",
+            target="SiTefService",
+            status="OK",
+            is_whitelisted_action=True,
+            details="Running",
+        ),
+        MonitoredAsset(
+            station_id=station_id,
+            name="Access Point Wi-Fi Cobertura Pista",
+            asset_type="ACCESS_POINT",
+            layer="REDE_LOCAL",
+            target=ap_target,
+            status="OK",
+            latency_ms=1.8,
+            details="Smart POS conectados",
+        ),
+        MonitoredAsset(
+            station_id=station_id,
+            name="Sincronizador Nuvem IMEX WEB",
+            asset_type="SERVICO_WINDOWS",
+            layer="NUVEM_FISCAL",
+            target="ImexCloudSync",
+            status="OK",
+            is_whitelisted_action=True,
+            details="Sincronizado",
+        ),
+        MonitoredAsset(
+            station_id=station_id,
+            name="Webservice NFC-e SEFAZ-CE",
+            asset_type="SEFAZ",
+            layer="NUVEM_FISCAL",
+            target="nfce.sefaz.ce.gov.br:443",
+            status="OK",
+            latency_ms=28.5,
+            details="SEFAZ-CE Operacional",
+        ),
+    ]
+    for asset in base_assets:
+        session.add(asset)
+    session.commit()
 
 
 def seed_initial_data(session: Session) -> None:
-    """Populate realistic Fortaleza-CE gas stations, LLM provider presets, and demo incidents on first run."""
+    """Populate LLM provider presets, RAG Knowledge Base articles, and demo stations on first run."""
+    _seed_knowledge_articles(session)
+
     existing_llm = session.exec(select(LLMProviderConfig)).first()
     if not existing_llm:
         default_providers = [
@@ -68,6 +254,7 @@ def seed_initial_data(session: Session) -> None:
     stations = [
         Station(
             code="POSTO-ALDEOTA-01",
+            cnpj="12.345.678/0001-10",
             name="Posto Aldeota Matriz",
             brand="Petrobras",
             neighborhood="Aldeota",
@@ -88,6 +275,7 @@ def seed_initial_data(session: Session) -> None:
         ),
         Station(
             code="POSTO-BEIRAMAR-02",
+            cnpj="23.456.789/0001-22",
             name="Posto Beira Mar Sul",
             brand="Ipiranga",
             neighborhood="Meireles",
@@ -108,6 +296,7 @@ def seed_initial_data(session: Session) -> None:
         ),
         Station(
             code="POSTO-MESSEJANA-03",
+            cnpj="34.567.890/0001-33",
             name="Auto Posto Messejana BR-116",
             brand="Shell",
             neighborhood="Messejana",
@@ -128,6 +317,7 @@ def seed_initial_data(session: Session) -> None:
         ),
         Station(
             code="POSTO-MARAPONGA-04",
+            cnpj="45.678.901/0001-44",
             name="Posto Maraponga Eco",
             brand="Bandeira Branca",
             neighborhood="Maraponga",
@@ -153,88 +343,13 @@ def seed_initial_data(session: Session) -> None:
     session.commit()
     for st in stations:
         session.refresh(st)
+        create_standard_station_assets(
+            session=session,
+            station_id=st.id,
+            concentrador_status="CRITICAL" if st.code == "POSTO-MESSEJANA-03" else "OK",
+            integrador_status="CRITICAL" if st.code == "POSTO-BEIRAMAR-02" else "OK",
+        )
 
-    # Seed standard 3-layer assets per station
-    for st in stations:
-        is_beiramar = st.code == "POSTO-BEIRAMAR-02"
-        is_messejana = st.code == "POSTO-MESSEJANA-03"
-        base_assets = [
-            MonitoredAsset(
-                station_id=st.id,
-                name="Concentrador Horustech Pista",
-                asset_type="CONCENTRADOR",
-                layer="PISTA",
-                target="192.168.1.50:1771",
-                status="CRITICAL" if is_messejana else "OK",
-                latency_ms=None if is_messejana else 2.4,
-                details="Timeout TCP na LAN (verificar RJ45/energia)" if is_messejana else "Online - 12 bicos sincronizados",
-            ),
-            MonitoredAsset(
-                station_id=st.id,
-                name="Console ATG Veeder-Root TLS-350",
-                asset_type="ATG",
-                layer="PISTA",
-                target="192.168.1.55:10001",
-                status="OK",
-                latency_ms=3.1,
-                details="4 tanques monitorados sem alarmes",
-            ),
-            MonitoredAsset(
-                station_id=st.id,
-                name="Serviço Integrador Concentrador (DLL)",
-                asset_type="SERVICO_WINDOWS",
-                layer="REDE_LOCAL",
-                target="ImexIntegradorPista",
-                status="CRITICAL" if is_beiramar else "OK",
-                is_whitelisted_action=True,
-                details="Serviço parado (Stopped)" if is_beiramar else "Running",
-            ),
-            MonitoredAsset(
-                station_id=st.id,
-                name="Gerenciador TEF / SiTef",
-                asset_type="SERVICO_WINDOWS",
-                layer="REDE_LOCAL",
-                target="SiTefService",
-                status="OK",
-                is_whitelisted_action=True,
-                details="Running",
-            ),
-            MonitoredAsset(
-                station_id=st.id,
-                name="Access Point Wi-Fi Cobertura Pista",
-                asset_type="ACCESS_POINT",
-                layer="REDE_LOCAL",
-                target="192.168.1.60:80",
-                status="OK",
-                latency_ms=1.8,
-                details="Smart POS conectados",
-            ),
-            MonitoredAsset(
-                station_id=st.id,
-                name="Sincronizador Nuvem IMEX WEB",
-                asset_type="SERVICO_WINDOWS",
-                layer="NUVEM_FISCAL",
-                target="ImexCloudSync",
-                status="OK",
-                is_whitelisted_action=True,
-                details="Sincronizado há 20s",
-            ),
-            MonitoredAsset(
-                station_id=st.id,
-                name="Webservice NFC-e SEFAZ-CE",
-                asset_type="SEFAZ",
-                layer="NUVEM_FISCAL",
-                target="nfce.sefaz.ce.gov.br:443",
-                status="OK",
-                latency_ms=28.5,
-                details="SEFAZ-CE Operacional",
-            ),
-        ]
-        for asset in base_assets:
-            session.add(asset)
-    session.commit()
-
-    # Demo Incident 1: Remote solvable with Human-in-the-loop approval pending (Beira Mar)
     beiramar = next(s for s in stations if s.code == "POSTO-BEIRAMAR-02")
     inc1 = Incident(
         station_id=beiramar.id,
@@ -274,7 +389,6 @@ def seed_initial_data(session: Session) -> None:
     )
     session.add(ap1)
 
-    # Demo Incident 2: Onsite hardware/LAN issue belonging to TI do Posto (Messejana)
     messejana = next(s for s in stations if s.code == "POSTO-MESSEJANA-03")
     inc2 = Incident(
         station_id=messejana.id,

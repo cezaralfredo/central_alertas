@@ -93,7 +93,13 @@ export default function HomePage() {
             Alinhamento contínuo das 3 camadas e separação automática entre seu escopo e o TI/terceiros do posto.
           </p>
         </div>
-        <div className="flex items-center gap-3">
+        <div className="flex flex-wrap items-center gap-2.5">
+          <Link
+            href="/stations"
+            className="px-3.5 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-xs font-bold text-white"
+          >
+            + Gerenciar Clientes / Postos
+          </Link>
           <Link
             href="/settings/llm"
             className="px-3 py-1.5 rounded-lg bg-slate-900 border border-slate-700 text-xs text-slate-300 hover:border-emerald-500/50 flex items-center gap-2"

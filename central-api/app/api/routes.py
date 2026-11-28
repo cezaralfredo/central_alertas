@@ -1,6 +1,6 @@
 import secrets
 from typing import Any, Dict, List, Optional
-from fastapi import APIRouter, Depends, HTTPException, Query
+from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from sqlmodel import Session, col, select
 
 from app.agents.orchestrator import analyze_station_anomaly
@@ -9,17 +9,24 @@ from app.llm.router import PROVIDER_PRESETS, llm_router, resolve_base_url
 from app.models import (
     ActionApproval,
     ApprovalDecisionRequest,
+    AssetCreateUpdate,
     AssetHeartbeatItem,
     CommandExecutionResult,
     EdgeHeartbeatPayload,
     Incident,
+    KnowledgeArticle,
+    KnowledgeArticleCreateUpdate,
+    KnowledgeAskRequest,
     LLMConfigCreateUpdate,
     LLMProviderConfig,
     MonitoredAsset,
     SimulateIncidentRequest,
     Station,
+    StationCreateUpdate,
     utcnow,
 )
+from app.services.rag_knowledge import answer_field_question, search_knowledge_articles
+from app.services.seed import create_standard_station_assets
 from app.services.telegram_bot import telegram_service
 
 
@@ -147,9 +154,117 @@ def get_noc_overview(session: Session = Depends(get_session)) -> Dict[str, Any]:
     }
 
 
+# --- Clientes / Postos (CRUD + Ativos + Gerador de config.yaml) ---
+
 @router.get("/stations")
 def list_stations(session: Session = Depends(get_session)) -> List[Station]:
     return list(session.exec(select(Station)).all())
+
+
+@router.post("/stations")
+def create_station(body: StationCreateUpdate, session: Session = Depends(get_session)) -> Station:
+    normalized_code = body.code.strip().upper().replace(" ", "-")
+    existing = session.exec(select(Station).where(Station.code == normalized_code)).first()
+    if existing:
+        raise HTTPException(status_code=400, detail=f"Já existe um posto cadastrado com o código '{normalized_code}'.")
+
+    new_station = Station(
+        code=normalized_code,
+        cnpj=body.cnpj.strip(),
+        name=body.name.strip(),
+        brand=body.brand.strip() or "Bandeira Branca",
+        neighborhood=body.neighborhood.strip(),
+        city=body.city.strip() or "Fortaleza",
+        state=body.state.strip().upper() or "CE",
+        erp_system=body.erp_system.strip() or "IMEX WEB / Xpert",
+        has_local_it=body.has_local_it,
+        manager_name=body.manager_name.strip(),
+        manager_phone=body.manager_phone.strip(),
+        api_key=f"qos_{secrets.token_urlsafe(18)}",
+        overall_status="ONLINE",
+        pista_status="OK",
+        rede_status="OK",
+        nuvem_status="OK",
+    )
+    session.add(new_station)
+    session.commit()
+    session.refresh(new_station)
+
+    if body.create_default_assets and new_station.id is not None:
+        create_standard_station_assets(
+            session=session,
+            station_id=new_station.id,
+            concentrador_target=body.concentrador_target.strip() or "192.168.1.50:1771",
+            atg_target=body.atg_target.strip() or "192.168.1.55:10001",
+            ap_target=body.ap_target.strip() or "192.168.1.60:80",
+        )
+        session.refresh(new_station)
+
+    return new_station
+
+
+@router.put("/stations/{station_id}")
+def update_station(
+    station_id: int,
+    body: StationCreateUpdate,
+    session: Session = Depends(get_session),
+) -> Station:
+    station = session.get(Station, station_id)
+    if not station:
+        raise HTTPException(status_code=404, detail="Posto não encontrado")
+
+    normalized_code = body.code.strip().upper().replace(" ", "-")
+    conflict = session.exec(
+        select(Station).where(Station.code == normalized_code, Station.id != station_id)
+    ).first()
+    if conflict:
+        raise HTTPException(status_code=400, detail=f"Outro posto já utiliza o código '{normalized_code}'.")
+
+    station.code = normalized_code
+    station.cnpj = body.cnpj.strip()
+    station.name = body.name.strip()
+    station.brand = body.brand.strip()
+    station.neighborhood = body.neighborhood.strip()
+    station.city = body.city.strip()
+    station.state = body.state.strip().upper()
+    station.erp_system = body.erp_system.strip()
+    station.has_local_it = body.has_local_it
+    station.manager_name = body.manager_name.strip()
+    station.manager_phone = body.manager_phone.strip()
+    session.add(station)
+    session.commit()
+    session.refresh(station)
+    return station
+
+
+@router.delete("/stations/{station_id}")
+def delete_station(station_id: int, session: Session = Depends(get_session)) -> Dict[str, Any]:
+    station = session.get(Station, station_id)
+    if not station:
+        raise HTTPException(status_code=404, detail="Posto não encontrado")
+
+    for ap in session.exec(select(ActionApproval).where(ActionApproval.station_id == station_id)).all():
+        session.delete(ap)
+    for inc in session.exec(select(Incident).where(Incident.station_id == station_id)).all():
+        session.delete(inc)
+    for asset in session.exec(select(MonitoredAsset).where(MonitoredAsset.station_id == station_id)).all():
+        session.delete(asset)
+
+    session.delete(station)
+    session.commit()
+    return {"deleted": True, "station_id": station_id}
+
+
+@router.post("/stations/{station_id}/rotate-key")
+def rotate_station_api_key(station_id: int, session: Session = Depends(get_session)) -> Station:
+    station = session.get(Station, station_id)
+    if not station:
+        raise HTTPException(status_code=404, detail="Posto não encontrado")
+    station.api_key = f"qos_{secrets.token_urlsafe(18)}"
+    session.add(station)
+    session.commit()
+    session.refresh(station)
+    return station
 
 
 @router.get("/stations/{station_id}")
@@ -176,6 +291,166 @@ def get_station_detail(station_id: int, session: Session = Depends(get_session))
     }
 
 
+@router.get("/stations/{station_id}/edge-config")
+def generate_station_edge_config(
+    station_id: int,
+    request: Request,
+    central_url: Optional[str] = Query(default=None),
+    session: Session = Depends(get_session),
+) -> Dict[str, str]:
+    station = session.get(Station, station_id)
+    if not station:
+        raise HTTPException(status_code=404, detail="Posto não encontrado")
+
+    assets = list(session.exec(select(MonitoredAsset).where(MonitoredAsset.station_id == station_id)).all())
+    resolved_central = (central_url or "").strip() or "https://alerta.anauedesign.com.br"
+
+    def _split_host_port(target: str, default_port: int) -> tuple[str, int]:
+        if ":" in target:
+            h, p = target.rsplit(":", 1)
+            try:
+                return h, int(p)
+            except ValueError:
+                return target, default_port
+        return target, default_port
+
+    forecourt_lines = []
+    cloud_lines = []
+    service_lines = []
+    whitelist_services = []
+
+    for a in assets:
+        if a.asset_type == "SERVICO_WINDOWS":
+            service_lines.extend(
+                [
+                    f'  - service_name: "{a.target}"',
+                    f'    display_name: "{a.name}"',
+                    f'    layer: "{a.layer}"',
+                ]
+            )
+            if a.is_whitelisted_action:
+                whitelist_services.append(f'  - "{a.target}"')
+        elif a.layer == "NUVEM_FISCAL":
+            host, port = _split_host_port(a.target, 443)
+            cloud_lines.extend(
+                [
+                    f'  - name: "{a.name}"',
+                    f'    asset_type: "{a.asset_type}"',
+                    f'    layer: "{a.layer}"',
+                    f'    host: "{host}"',
+                    f"    port: {port}",
+                ]
+            )
+        else:
+            host, port = _split_host_port(a.target, 80)
+            forecourt_lines.extend(
+                [
+                    f'  - name: "{a.name}"',
+                    f'    asset_type: "{a.asset_type}"',
+                    f'    layer: "{a.layer}"',
+                    f'    host: "{host}"',
+                    f"    port: {port}",
+                ]
+            )
+
+    yaml_text = "\n".join(
+        [
+            f'# Configuração gerada automaticamente para {station.name} ({station.city}-{station.state})',
+            f'station_code: "{station.code}"',
+            f'station_name: "{station.name}"',
+            f'central_url: "{resolved_central}"',
+            f'api_key: "{station.api_key}"',
+            "interval_seconds: 30",
+            "",
+            "forecourt_targets:",
+            *(forecourt_lines or ["  []"]),
+            "",
+            "cloud_targets:",
+            *(cloud_lines or ["  []"]),
+            "",
+            "monitored_services:",
+            *(service_lines or ["  []"]),
+            "",
+            "allowed_restart_services:",
+            *(whitelist_services or ["  []"]),
+            "",
+            'certificate_pfx_path: "C:/Certificados/posto_a1.pfx"',
+            "simulated_cert_days_remaining: 90",
+            "log_files:",
+            '  sefaz: "C:/IMEX/Logs/sefaz_nfce.log"',
+            '  integrador: "C:/IMEX/Logs/integrador_pista.log"',
+            "",
+        ]
+    )
+
+    return {
+        "station_code": station.code,
+        "filename": f"config-{station.code.lower()}.yaml",
+        "yaml": yaml_text,
+    }
+
+
+@router.post("/stations/{station_id}/assets")
+def add_station_asset(
+    station_id: int,
+    body: AssetCreateUpdate,
+    session: Session = Depends(get_session),
+) -> MonitoredAsset:
+    station = session.get(Station, station_id)
+    if not station:
+        raise HTTPException(status_code=404, detail="Posto não encontrado")
+
+    asset = MonitoredAsset(
+        station_id=station_id,
+        name=body.name.strip(),
+        asset_type=body.asset_type.strip().upper(),
+        layer=body.layer.strip().upper(),
+        target=body.target.strip(),
+        status="OK",
+        is_whitelisted_action=body.is_whitelisted_action,
+        details=body.details.strip() or "Cadastrado manualmente",
+    )
+    session.add(asset)
+    session.commit()
+    session.refresh(asset)
+    return asset
+
+
+@router.put("/assets/{asset_id}")
+def update_station_asset(
+    asset_id: int,
+    body: AssetCreateUpdate,
+    session: Session = Depends(get_session),
+) -> MonitoredAsset:
+    asset = session.get(MonitoredAsset, asset_id)
+    if not asset:
+        raise HTTPException(status_code=404, detail="Ativo não encontrado")
+
+    asset.name = body.name.strip()
+    asset.asset_type = body.asset_type.strip().upper()
+    asset.layer = body.layer.strip().upper()
+    asset.target = body.target.strip()
+    asset.is_whitelisted_action = body.is_whitelisted_action
+    asset.details = body.details.strip()
+    asset.updated_at = utcnow()
+    session.add(asset)
+    session.commit()
+    session.refresh(asset)
+    return asset
+
+
+@router.delete("/assets/{asset_id}")
+def delete_station_asset(asset_id: int, session: Session = Depends(get_session)) -> Dict[str, Any]:
+    asset = session.get(MonitoredAsset, asset_id)
+    if not asset:
+        raise HTTPException(status_code=404, detail="Ativo não encontrado")
+    session.delete(asset)
+    session.commit()
+    return {"deleted": True, "asset_id": asset_id}
+
+
+# --- Incidentes & Aprovações ---
+
 @router.get("/incidents")
 def list_incidents(
     status: Optional[str] = Query(default=None),
@@ -189,10 +464,7 @@ def list_incidents(
         stmt = stmt.where(Incident.responsible_party == responsible_party)
     incidents = session.exec(stmt).all()
     stations_map = {s.id: s for s in session.exec(select(Station)).all()}
-    approvals_map = {
-        a.incident_id: a
-        for a in session.exec(select(ActionApproval)).all()
-    }
+    approvals_map = {a.incident_id: a for a in session.exec(select(ActionApproval)).all()}
     results = []
     for inc in incidents:
         st = stations_map.get(inc.station_id)
@@ -218,7 +490,6 @@ def mark_incident_resolved(incident_id: int, session: Session = Depends(get_sess
     incident.resolved_at = utcnow()
     session.add(incident)
 
-    # Restore affected asset in demo/state if applicable
     station = session.get(Station, incident.station_id)
     if station:
         assets = session.exec(select(MonitoredAsset).where(MonitoredAsset.station_id == station.id)).all()
@@ -272,7 +543,6 @@ def approve_remote_action(
 
 @router.post("/approvals/{approval_id}/execute-simulated")
 def execute_approved_action_simulated(approval_id: int, session: Session = Depends(get_session)) -> Dict[str, Any]:
-    """Allow immediate simulated execution from Dashboard when Edge Agent is not actively polling."""
     approval = session.get(ActionApproval, approval_id)
     if not approval:
         raise HTTPException(status_code=404, detail="Aprovação não encontrada")
@@ -478,6 +748,193 @@ def report_edge_command_result(
     session.commit()
     session.refresh(approval)
     return approval
+
+
+# --- Fase 2: Base de Conhecimento Técnica (RAG) & Consultor IA ---
+
+@router.get("/knowledge")
+def list_knowledge_articles(
+    q: Optional[str] = Query(default=None),
+    category: Optional[str] = Query(default=None),
+    session: Session = Depends(get_session),
+) -> List[KnowledgeArticle]:
+    if q and q.strip():
+        return search_knowledge_articles(q, session=session, category=category, top_k=20)
+    stmt = select(KnowledgeArticle).order_by(col(KnowledgeArticle.updated_at).desc())
+    if category:
+        stmt = stmt.where(KnowledgeArticle.category == category)
+    return list(session.exec(stmt).all())
+
+
+@router.post("/knowledge")
+def create_knowledge_article(
+    body: KnowledgeArticleCreateUpdate,
+    session: Session = Depends(get_session),
+) -> KnowledgeArticle:
+    art = KnowledgeArticle(
+        title=body.title.strip(),
+        category=body.category.strip().upper(),
+        equipment_brand=body.equipment_brand.strip(),
+        tags=body.tags.strip(),
+        symptom_keywords=body.symptom_keywords.strip(),
+        solution_steps=body.solution_steps.strip(),
+        scope_owner=body.scope_owner.strip().upper(),
+    )
+    session.add(art)
+    session.commit()
+    session.refresh(art)
+    return art
+
+
+@router.put("/knowledge/{article_id}")
+def update_knowledge_article(
+    article_id: int,
+    body: KnowledgeArticleCreateUpdate,
+    session: Session = Depends(get_session),
+) -> KnowledgeArticle:
+    art = session.get(KnowledgeArticle, article_id)
+    if not art:
+        raise HTTPException(status_code=404, detail="Artigo não encontrado")
+    art.title = body.title.strip()
+    art.category = body.category.strip().upper()
+    art.equipment_brand = body.equipment_brand.strip()
+    art.tags = body.tags.strip()
+    art.symptom_keywords = body.symptom_keywords.strip()
+    art.solution_steps = body.solution_steps.strip()
+    art.scope_owner = body.scope_owner.strip().upper()
+    art.updated_at = utcnow()
+    session.add(art)
+    session.commit()
+    session.refresh(art)
+    return art
+
+
+@router.delete("/knowledge/{article_id}")
+def delete_knowledge_article(article_id: int, session: Session = Depends(get_session)) -> Dict[str, Any]:
+    art = session.get(KnowledgeArticle, article_id)
+    if not art:
+        raise HTTPException(status_code=404, detail="Artigo não encontrado")
+    session.delete(art)
+    session.commit()
+    return {"deleted": True, "article_id": article_id}
+
+
+@router.post("/knowledge/ask")
+async def ask_knowledge_consultant(
+    body: KnowledgeAskRequest,
+    session: Session = Depends(get_session),
+) -> Dict[str, Any]:
+    if not body.question.strip():
+        raise HTTPException(status_code=400, detail="Informe uma pergunta técnica.")
+    return await answer_field_question(
+        question=body.question,
+        session=session,
+        station_id=body.station_id,
+    )
+
+
+# --- Fase 3: Painel Gerencial de SLA & Relatórios por Cliente ---
+
+@router.get("/sla/report")
+def get_sla_portfolio_report(session: Session = Depends(get_session)) -> Dict[str, Any]:
+    stations = list(session.exec(select(Station)).all())
+    incidents = list(session.exec(select(Incident)).all())
+    approvals = list(session.exec(select(ActionApproval)).all())
+
+    station_rows = []
+    total_my_scope = 0
+    total_ti_posto = 0
+    total_other_third_party = 0
+
+    for st in stations:
+        st_inc = [i for i in incidents if i.station_id == st.id]
+        my_scope = sum(1 for i in st_inc if i.responsible_party == "REPRESENTANTE")
+        ti_scope = sum(1 for i in st_inc if i.responsible_party == "TI_POSTO")
+        bomba_scope = sum(1 for i in st_inc if i.responsible_party == "TECNICO_BOMBA")
+        contador_scope = sum(1 for i in st_inc if i.responsible_party == "CONTADOR")
+        operadora_scope = sum(1 for i in st_inc if i.responsible_party == "OPERADORA")
+        other_third = bomba_scope + contador_scope + operadora_scope
+
+        total_my_scope += my_scope
+        total_ti_posto += ti_scope
+        total_other_third_party += other_third
+
+        resolved_inc = [i for i in st_inc if i.status == "RESOLVED"]
+        open_crit = sum(1 for i in st_inc if i.status != "RESOLVED" and i.severity == "CRITICAL")
+        estimated_uptime = max(92.0, round(99.95 - (open_crit * 1.4) - (len(st_inc) - len(resolved_inc)) * 0.35, 2))
+
+        mttr_minutes = 0.0
+        durations = []
+        for i in resolved_inc:
+            if i.resolved_at and i.created_at:
+                c_at = i.created_at.replace(tzinfo=None)
+                r_at = i.resolved_at.replace(tzinfo=None)
+                diff = max(1.0, (r_at - c_at).total_seconds() / 60.0)
+                durations.append(diff)
+        if durations:
+            mttr_minutes = round(sum(durations) / len(durations), 1)
+        elif resolved_inc:
+            mttr_minutes = 6.5
+
+        commercial_alert = None
+        if not st.has_local_it and ti_scope > 0:
+            commercial_alert = (
+                f"Cliente sem TI próprio gerou {ti_scope} chamado(s) de infraestrutura/rede local — oportunidade de "
+                "ofertar Plano de Monitoramento Proativo ou exigir TI dedicado."
+            )
+
+        station_rows.append(
+            {
+                "station_id": st.id,
+                "station_code": st.code,
+                "station_name": st.name,
+                "cnpj": st.cnpj,
+                "brand": st.brand,
+                "neighborhood": st.neighborhood,
+                "has_local_it": st.has_local_it,
+                "overall_status": st.overall_status,
+                "cert_days_remaining": st.cert_days_remaining,
+                "estimated_uptime_pct": estimated_uptime,
+                "total_incidents": len(st_inc),
+                "resolved_incidents": len(resolved_inc),
+                "my_scope_count": my_scope,
+                "ti_posto_count": ti_scope,
+                "bomba_count": bomba_scope,
+                "contador_count": contador_scope,
+                "operadora_count": operadora_scope,
+                "remote_resolvable_pct": round(
+                    (sum(1 for i in st_inc if i.can_resolve_remotely) / len(st_inc)) * 100.0, 1
+                )
+                if st_inc
+                else 100.0,
+                "mttr_minutes": mttr_minutes,
+                "commercial_alert": commercial_alert,
+            }
+        )
+
+    total_inc = len(incidents)
+    return {
+        "summary": {
+            "total_stations": len(stations),
+            "stations_without_it": sum(1 for s in stations if not s.has_local_it),
+            "total_incidents": total_inc,
+            "my_scope_incidents": total_my_scope,
+            "ti_posto_incidents": total_ti_posto,
+            "other_third_party_incidents": total_other_third_party,
+            "third_party_share_pct": round(
+                ((total_ti_posto + total_other_third_party) / total_inc) * 100.0, 1
+            )
+            if total_inc
+            else 0.0,
+            "automated_actions_executed": sum(1 for a in approvals if a.status == "EXECUTED"),
+            "average_portfolio_uptime_pct": round(
+                sum(r["estimated_uptime_pct"] for r in station_rows) / len(station_rows), 2
+            )
+            if station_rows
+            else 100.0,
+        },
+        "stations": station_rows,
+    }
 
 
 # --- Scenario Simulator Endpoint ---

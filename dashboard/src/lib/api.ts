@@ -3,6 +3,7 @@ export const API_BASE = process.env.NEXT_PUBLIC_API_URL || "";
 export interface Station {
   id: number;
   code: string;
+  cnpj: string;
   name: string;
   brand: string;
   neighborhood: string;
@@ -12,6 +13,7 @@ export interface Station {
   has_local_it: boolean;
   manager_name: string;
   manager_phone: string;
+  api_key: string;
   overall_status: string;
   pista_status: string;
   rede_status: string;
@@ -94,6 +96,63 @@ export interface LLMConfigItem {
   temperature: number;
   last_test_status: string;
   last_test_message: string;
+}
+
+export interface KnowledgeArticle {
+  id: number;
+  title: string;
+  category: string;
+  equipment_brand: string;
+  tags: string;
+  symptom_keywords: string;
+  solution_steps: string;
+  scope_owner: string;
+  updated_at: string;
+}
+
+export interface KnowledgeAskResponse {
+  answer: string;
+  layer: string;
+  scope_owner: string;
+  checklist: string[];
+  provider_used: string;
+  sources: { id: number; title: string; category: string; scope_owner: string }[];
+}
+
+export interface SLAReportResponse {
+  summary: {
+    total_stations: number;
+    stations_without_it: number;
+    total_incidents: number;
+    my_scope_incidents: number;
+    ti_posto_incidents: number;
+    other_third_party_incidents: number;
+    third_party_share_pct: number;
+    automated_actions_executed: number;
+    average_portfolio_uptime_pct: number;
+  };
+  stations: {
+    station_id: number;
+    station_code: string;
+    station_name: string;
+    cnpj: string;
+    brand: string;
+    neighborhood: string;
+    has_local_it: boolean;
+    overall_status: string;
+    cert_days_remaining: number;
+    estimated_uptime_pct: number;
+    total_incidents: number;
+    resolved_incidents: number;
+    my_scope_count: number;
+    ti_posto_count: number;
+    bomba_count: number;
+    contador_count: number;
+    operadora_count: number;
+    remote_resolvable_pct: number;
+    mttr_minutes: number;
+    commercial_alert: string | null;
+  }[];
 }
 
 export async function apiFetch<T>(path: string, init?: RequestInit): Promise<T> {

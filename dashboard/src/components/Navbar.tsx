@@ -2,21 +2,24 @@
 
 import Link from "next/link";
 import { usePathname } from "next/navigation";
-import { Activity, AlertTriangle, Cpu, Radio, ShieldCheck } from "lucide-react";
+import { Activity, AlertTriangle, BarChart3, BookOpen, Building2, Cpu, Radio, ShieldCheck } from "lucide-react";
 
 const navItems = [
-  { href: "/", label: "NOC Geral (Fortaleza)", icon: Activity },
-  { href: "/incidents", label: "Incidentes & Aprovações", icon: AlertTriangle },
-  { href: "/simulator", label: "Simulador de Campo", icon: Radio },
-  { href: "/settings/llm", label: "Provedores IA (LLMs)", icon: Cpu },
+  { href: "/", label: "NOC Geral", icon: Activity },
+  { href: "/stations", label: "Clientes / Postos", icon: Building2 },
+  { href: "/incidents", label: "Incidentes", icon: AlertTriangle },
+  { href: "/knowledge", label: "Base RAG & IA", icon: BookOpen },
+  { href: "/sla", label: "SLA & Escopo", icon: BarChart3 },
+  { href: "/simulator", label: "Simulador", icon: Radio },
+  { href: "/settings/llm", label: "LLMs", icon: Cpu },
 ];
 
 export function Navbar() {
   const pathname = usePathname();
   return (
-    <header className="border-b border-slate-800 bg-slate-900/90 backdrop-blur sticky top-0 z-30">
+    <header className="border-b border-slate-800 bg-slate-900/90 backdrop-blur sticky top-0 z-30 print:hidden">
       <div className="max-w-7xl mx-auto px-4 sm:px-6 h-16 flex items-center justify-between gap-4">
-        <Link href="/" className="flex items-center gap-2.5">
+        <Link href="/" className="flex items-center gap-2.5 shrink-0">
           <div className="h-9 w-9 rounded-lg bg-emerald-500/15 border border-emerald-500/40 flex items-center justify-center text-emerald-400">
             <ShieldCheck className="h-5 w-5" />
           </div>
@@ -26,7 +29,7 @@ export function Navbar() {
           </div>
         </Link>
 
-        <nav className="flex items-center gap-1 sm:gap-2 overflow-x-auto">
+        <nav className="flex items-center gap-1 overflow-x-auto">
           {navItems.map((item) => {
             const Icon = item.icon;
             const active = pathname === item.href || (item.href !== "/" && pathname.startsWith(item.href));
@@ -34,13 +37,13 @@ export function Navbar() {
               <Link
                 key={item.href}
                 href={item.href}
-                className={`flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs sm:text-sm font-medium transition whitespace-nowrap ${
+                className={`flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-xs font-medium transition whitespace-nowrap ${
                   active
                     ? "bg-emerald-500/15 text-emerald-300 border border-emerald-500/40"
                     : "text-slate-300 hover:text-white hover:bg-slate-800"
                 }`}
               >
-                <Icon className="h-4 w-4" />
+                <Icon className="h-3.5 w-3.5" />
                 <span>{item.label}</span>
               </Link>
             );

@@ -5,6 +5,7 @@ from sqlmodel import Session
 from app.llm.router import llm_router
 from app.models import AssetHeartbeatItem, Station
 from app.security.sanitizer import sanitize_lgpd_text
+from app.services.rag_knowledge import search_knowledge_articles
 
 
 ALLOWED_SAFE_COMMANDS = {"restart_allowed_service", "clear_print_spooler", "run_three_layer_diagnostics"}
@@ -280,6 +281,13 @@ async def analyze_station_anomaly(
     )
 
     whitelisted_targets = {a.target for a in assets if a.is_whitelisted_action}
+    rag_snippets = []
+    if session is not None:
+        kb_hits = search_knowledge_articles(f"{symptom_hint} {sanitized_logs}", session=session, top_k=2)
+        rag_snippets = [
+            {"title": k.title, "scope_owner": k.scope_owner, "solution_steps": k.solution_steps}
+            for k in kb_hits
+        ]
 
     user_context = {
         "station": {
@@ -295,6 +303,7 @@ async def analyze_station_anomaly(
         "symptom_hint": symptom_hint,
         "assets": [a.model_dump() for a in assets],
         "sanitized_logs": sanitized_logs,
+        "knowledge_base_references": rag_snippets,
         "baseline_suggestion": baseline,
     }
 

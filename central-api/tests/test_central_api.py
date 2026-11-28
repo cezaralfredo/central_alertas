@@ -149,3 +149,60 @@ def test_edge_heartbeat_triggers_incident_on_new_failure(client: TestClient):
     assert data["incident_triggered"] is True
     assert data["incident_id"] is not None
 
+
+def test_station_crud_and_edge_yaml_generator(client: TestClient):
+    create_resp = client.post(
+        "/api/v1/stations",
+        json={
+            "code": "POSTO-COCO-05",
+            "cnpj": "55.666.777/0001-88",
+            "name": "Posto Cocó Sul",
+            "brand": "Ipiranga",
+            "neighborhood": "Cocó",
+            "city": "Fortaleza",
+            "state": "CE",
+            "erp_system": "IMEX WEB",
+            "has_local_it": False,
+            "manager_name": "Marcos Vieira",
+            "manager_phone": "(85) 99988-7766",
+            "concentrador_target": "192.168.10.50:1771",
+            "create_default_assets": True,
+        },
+    )
+    assert create_resp.status_code == 200
+    st = create_resp.json()
+    assert st["code"] == "POSTO-COCO-05"
+    assert st["api_key"].startswith("qos_")
+
+    cfg_resp = client.get(f"/api/v1/stations/{st['id']}/edge-config?central_url=https://alerta.anauedesign.com.br")
+    assert cfg_resp.status_code == 200
+    yaml_body = cfg_resp.json()["yaml"]
+    assert 'station_code: "POSTO-COCO-05"' in yaml_body
+    assert "192.168.10.50" in yaml_body
+    assert 'central_url: "https://alerta.anauedesign.com.br"' in yaml_body
+
+    del_resp = client.delete(f"/api/v1/stations/{st['id']}")
+    assert del_resp.status_code == 200
+    assert del_resp.json()["deleted"] is True
+
+
+def test_phase2_knowledge_rag_and_phase3_sla_report(client: TestClient):
+    kb_list = client.get("/api/v1/knowledge").json()
+    assert len(kb_list) >= 6
+
+    ask_resp = client.post(
+        "/api/v1/knowledge/ask",
+        json={"question": "frentista encosta cartao rfid e bomba nao libera"},
+    )
+    assert ask_resp.status_code == 200
+    ask_data = ask_resp.json()
+    assert len(ask_data["sources"]) >= 1
+    assert "RFID" in ask_data["answer"] or "cartão" in ask_data["answer"].lower()
+
+    sla_resp = client.get("/api/v1/sla/report")
+    assert sla_resp.status_code == 200
+    sla = sla_resp.json()
+    assert sla["summary"]["total_stations"] >= 4
+    assert len(sla["stations"]) >= 4
+
+

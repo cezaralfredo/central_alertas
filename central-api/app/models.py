@@ -1,5 +1,5 @@
 from datetime import datetime, timezone
-from typing import Any, Dict, List, Optional
+from typing import List, Optional
 from sqlmodel import Field, SQLModel
 
 
@@ -10,6 +10,7 @@ def utcnow() -> datetime:
 class Station(SQLModel, table=True):
     id: Optional[int] = Field(default=None, primary_key=True)
     code: str = Field(index=True, unique=True)
+    cnpj: str = ""
     name: str
     brand: str = "Bandeira Branca"
     neighborhood: str = "Aldeota"
@@ -35,7 +36,7 @@ class MonitoredAsset(SQLModel, table=True):
     id: Optional[int] = Field(default=None, primary_key=True)
     station_id: int = Field(index=True, foreign_key="station.id")
     name: str
-    asset_type: str  # CONCENTRADOR | ATG | ACCESS_POINT | IMPRESSORA | SERVICO_WINDOWS | SEFAZ | INTERNET | CERTIFICADO_A1
+    asset_type: str  # CONCENTRADOR | ATG | ACCESS_POINT | IMPRESSORA | SERVICO_WINDOWS | SEFAZ | INTERNET
     layer: str       # PISTA | REDE_LOCAL | NUVEM_FISCAL
     target: str      # IP:port or Windows service name
     status: str = "OK"  # OK | WARNING | CRITICAL
@@ -72,8 +73,8 @@ class ActionApproval(SQLModel, table=True):
     id: Optional[int] = Field(default=None, primary_key=True)
     incident_id: int = Field(index=True, foreign_key="incident.id")
     station_id: int = Field(index=True, foreign_key="station.id")
-    command_name: str      # restart_allowed_service | clear_print_spooler | run_three_layer_diagnostics
-    target_name: str       # e.g., ImexIntegradorPista
+    command_name: str
+    target_name: str
     approval_token: str = Field(index=True, unique=True)
     status: str = "PENDING"  # PENDING | APPROVED | REJECTED | EXECUTED | FAILED
     requested_by: str = "Agente NOC IA"
@@ -101,7 +102,62 @@ class LLMProviderConfig(SQLModel, table=True):
     updated_at: datetime = Field(default_factory=utcnow)
 
 
+class KnowledgeArticle(SQLModel, table=True):
+    id: Optional[int] = Field(default=None, primary_key=True)
+    title: str
+    category: str = "IMEX_SISTEMA"  # CONCENTRADOR | ATG_TANQUES | SEFAZ_CE | TEF_PAGAMENTOS | IMEX_SISTEMA | REDE_INFRA
+    equipment_brand: str = "IMEX / Geral"
+    tags: str = ""
+    symptom_keywords: str = ""
+    solution_steps: str
+    scope_owner: str = "REPRESENTANTE"  # REPRESENTANTE | TI_POSTO | TECNICO_BOMBA | CONTADOR
+    created_at: datetime = Field(default_factory=utcnow)
+    updated_at: datetime = Field(default_factory=utcnow)
+
+
 # --- API Payloads ---
+
+class StationCreateUpdate(SQLModel):
+    code: str
+    cnpj: str = ""
+    name: str
+    brand: str = "Bandeira Branca"
+    neighborhood: str = ""
+    city: str = "Fortaleza"
+    state: str = "CE"
+    erp_system: str = "IMEX WEB / Xpert"
+    has_local_it: bool = False
+    manager_name: str = ""
+    manager_phone: str = ""
+    concentrador_target: str = "192.168.1.50:1771"
+    atg_target: str = "192.168.1.55:10001"
+    ap_target: str = "192.168.1.60:80"
+    create_default_assets: bool = True
+
+
+class AssetCreateUpdate(SQLModel):
+    name: str
+    asset_type: str
+    layer: str
+    target: str
+    is_whitelisted_action: bool = False
+    details: str = ""
+
+
+class KnowledgeArticleCreateUpdate(SQLModel):
+    title: str
+    category: str = "IMEX_SISTEMA"
+    equipment_brand: str = "IMEX / Geral"
+    tags: str = ""
+    symptom_keywords: str = ""
+    solution_steps: str
+    scope_owner: str = "REPRESENTANTE"
+
+
+class KnowledgeAskRequest(SQLModel):
+    question: str
+    station_id: Optional[int] = None
+
 
 class AssetHeartbeatItem(SQLModel):
     name: str
@@ -126,7 +182,7 @@ class EdgeHeartbeatPayload(SQLModel):
 
 class SimulateIncidentRequest(SQLModel):
     station_id: int
-    scenario: str  # integrador_stopped | concentrador_offline | sefaz_rejection | cert_expiring | wifi_pista_down | sitef_stuck
+    scenario: str
 
 
 class LLMConfigCreateUpdate(SQLModel):
