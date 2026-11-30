@@ -15,8 +15,10 @@ import {
   FileText,
   Menu,
   Monitor,
+  Moon,
   Radio,
   ShieldCheck,
+  Sun,
   X,
 } from "lucide-react";
 import { apiFetch } from "@/lib/api";
@@ -32,6 +34,7 @@ export function Sidebar() {
   const pathname = usePathname();
   const [collapsed, setCollapsed] = useState(false);
   const [mobileOpen, setMobileOpen] = useState(false);
+  const [theme, setTheme] = useState<"dark" | "light">("dark");
   const [badges, setBadges] = useState<SidebarBadges>({
     openIncidents: 0,
     pendingApprovals: 0,
@@ -40,14 +43,31 @@ export function Sidebar() {
   });
 
   useEffect(() => {
-    const saved = window.localStorage.getItem("qos_sidebar_collapsed");
-    if (saved === "1") setCollapsed(true);
+    const savedCollapsed = window.localStorage.getItem("qos_sidebar_collapsed");
+    if (savedCollapsed === "1") setCollapsed(true);
+
+    const savedTheme = window.localStorage.getItem("qos_theme");
+    if (savedTheme === "light") {
+      setTheme("light");
+      document.documentElement.classList.add("theme-light");
+    }
   }, []);
 
   const toggleCollapsed = () => {
     const next = !collapsed;
     setCollapsed(next);
     window.localStorage.setItem("qos_sidebar_collapsed", next ? "1" : "0");
+  };
+
+  const toggleTheme = () => {
+    const next = theme === "dark" ? "light" : "dark";
+    setTheme(next);
+    window.localStorage.setItem("qos_theme", next);
+    if (next === "light") {
+      document.documentElement.classList.add("theme-light");
+    } else {
+      document.documentElement.classList.remove("theme-light");
+    }
   };
 
   useEffect(() => {
@@ -170,13 +190,22 @@ export function Sidebar() {
           </div>
         </Link>
 
-        <button
-          onClick={() => setMobileOpen(true)}
-          className="p-2 rounded-lg bg-slate-800 text-slate-200 hover:text-white"
-          aria-label="Abrir menu"
-        >
-          <Menu className="h-5 w-5" />
-        </button>
+        <div className="flex items-center gap-1.5">
+          <button
+            onClick={toggleTheme}
+            className="p-2 rounded-lg bg-slate-800 text-slate-200 hover:text-white"
+            title={theme === "dark" ? "Mudar para Fundo Claro" : "Mudar para Fundo Escuro"}
+          >
+            {theme === "dark" ? <Sun className="h-4 w-4 text-amber-400" /> : <Moon className="h-4 w-4 text-slate-300" />}
+          </button>
+          <button
+            onClick={() => setMobileOpen(true)}
+            className="p-2 rounded-lg bg-slate-800 text-slate-200 hover:text-white"
+            aria-label="Abrir menu"
+          >
+            <Menu className="h-5 w-5" />
+          </button>
+        </div>
       </div>
 
       {/* Mobile Slide-Over Drawer */}
@@ -194,11 +223,27 @@ export function Sidebar() {
               </button>
             </div>
             {renderLinks(true)}
-            <div className="p-3 border-t border-slate-800 text-[11px] text-slate-400 flex items-center justify-between">
-              <span className="flex items-center gap-1.5">
-                <span className="h-2 w-2 rounded-full bg-emerald-400" /> Central Online
-              </span>
-              <span className="font-mono text-emerald-300">{badges.llmProvider}</span>
+            <div className="p-3 border-t border-slate-800 space-y-2 text-[11px]">
+              <button
+                onClick={toggleTheme}
+                className="w-full py-2 px-3 rounded-lg bg-slate-800 text-slate-200 font-medium flex items-center justify-center gap-2"
+              >
+                {theme === "dark" ? (
+                  <>
+                    <Sun className="h-4 w-4 text-amber-400" /> Ativar Fundo Claro
+                  </>
+                ) : (
+                  <>
+                    <Moon className="h-4 w-4" /> Ativar Fundo Escuro
+                  </>
+                )}
+              </button>
+              <div className="text-slate-400 flex items-center justify-between px-1">
+                <span className="flex items-center gap-1.5">
+                  <span className="h-2 w-2 rounded-full bg-emerald-400" /> Central Online
+                </span>
+                <span className="font-mono text-emerald-300">{badges.llmProvider}</span>
+              </div>
             </div>
           </aside>
         </div>
@@ -235,10 +280,30 @@ export function Sidebar() {
 
         {renderLinks(false)}
 
-        {/* Footer Status */}
-        <div className="p-3 border-t border-slate-800">
+        {/* Theme Switcher + Footer Status */}
+        <div className="p-3 border-t border-slate-800 space-y-2">
+          <button
+            onClick={toggleTheme}
+            title={theme === "dark" ? "Mudar para Fundo Claro" : "Mudar para Fundo Escuro"}
+            className={`w-full rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-200 text-xs font-medium py-2 px-2.5 flex items-center transition ${
+              collapsed ? "justify-center" : "justify-between"
+            }`}
+          >
+            <span className="flex items-center gap-2">
+              {theme === "dark" ? (
+                <Sun className="h-4 w-4 text-amber-400 shrink-0" />
+              ) : (
+                <Moon className="h-4 w-4 text-slate-300 shrink-0" />
+              )}
+              {!collapsed && <span>{theme === "dark" ? "Fundo Claro" : "Fundo Escuro"}</span>}
+            </span>
+            {!collapsed && (
+              <span className="text-[10px] text-slate-400 uppercase">{theme === "dark" ? "Escuro" : "Claro"}</span>
+            )}
+          </button>
+
           {collapsed ? (
-            <div className="flex justify-center" title={`Online • IA: ${badges.llmProvider}`}>
+            <div className="flex justify-center pt-1" title={`Online • IA: ${badges.llmProvider}`}>
               <span className="h-2.5 w-2.5 rounded-full bg-emerald-400" />
             </div>
           ) : (
