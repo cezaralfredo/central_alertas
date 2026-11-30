@@ -6,10 +6,13 @@ import httpx
 from agent.collectors.log_sanitizer import read_sanitized_log_tail
 from agent.config import EdgeAgentConfig, load_edge_config
 from agent.mcp_server import (
+    check_system_applications,
     clear_print_spooler,
     configure_mcp_runtime,
     restart_allowed_service,
+    restart_system_application,
     run_three_layer_diagnostics,
+    unlock_remote_access_daemon,
 )
 
 
@@ -17,6 +20,7 @@ async def send_heartbeat_and_process_commands(config: EdgeAgentConfig, simulate:
     configure_mcp_runtime(config, simulate=simulate)
     diag = run_three_layer_diagnostics()
     health = diag["health"]
+    apps_bundle = check_system_applications()
     sefaz_log = read_sanitized_log_tail(config.log_files.get("sefaz", ""), simulate=simulate)
 
     payload = {
@@ -25,6 +29,9 @@ async def send_heartbeat_and_process_commands(config: EdgeAgentConfig, simulate:
         "cert_days_remaining": health["cert_days_remaining"],
         "disk_free_pct": health["disk_free_pct"],
         "contingency_pending_nfce": 0,
+        "internet_online": health.get("internet_online", True),
+        "isp_name": config.isp_name,
+        "has_backup_link": config.has_backup_link,
         "pc_telemetry": {
             "machine_code": config.machine_code,
             "machine_name": config.machine_name,
@@ -45,7 +52,12 @@ async def send_heartbeat_and_process_commands(config: EdgeAgentConfig, simulate:
             "disk_model": health["disk_model"],
             "disk_smart_status": health["disk_smart_status"],
             "uptime_hours": health["uptime_hours"],
+            "anydesk_id": apps_bundle["remote_access"]["anydesk_id"],
+            "anydesk_status": apps_bundle["remote_access"]["anydesk_status"],
+            "rustdesk_id": apps_bundle["remote_access"]["rustdesk_id"],
+            "rustdesk_status": apps_bundle["remote_access"]["rustdesk_status"],
         },
+        "system_apps": apps_bundle["apps"],
         "assets": diag["assets"],
         "log_excerpt": sefaz_log,
     }
@@ -70,6 +82,10 @@ async def send_heartbeat_and_process_commands(config: EdgeAgentConfig, simulate:
             try:
                 if name == "restart_allowed_service":
                     output = restart_allowed_service(service_name=target, approval_token=token)
+                elif name == "restart_system_application":
+                    output = restart_system_application(app_code=target, approval_token=token)
+                elif name == "unlock_remote_access_daemon":
+                    output = unlock_remote_access_daemon(tool_name=target, approval_token=token)
                 elif name == "clear_print_spooler":
                     output = clear_print_spooler(approval_token=token)
                 else:

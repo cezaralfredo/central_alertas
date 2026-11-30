@@ -1,3 +1,4 @@
+from datetime import date
 import secrets
 from typing import Any, Dict, List, Optional
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
@@ -11,15 +12,22 @@ from app.models import (
     ApprovalDecisionRequest,
     AssetCreateUpdate,
     AssetHeartbeatItem,
+    CertificateCreateUpdate,
     CommandExecutionResult,
+    DigitalCertificate,
     EdgeHeartbeatPayload,
     Incident,
+    InternetConfigUpdate,
+    InternetOutage,
     KnowledgeArticle,
     KnowledgeArticleCreateUpdate,
     KnowledgeAskRequest,
     LLMConfigCreateUpdate,
     LLMProviderConfig,
+    MonitoredAppCreateUpdate,
     MonitoredAsset,
+    MonitoredSystemApp,
+    RemoteAccessUpdate,
     SimulateIncidentRequest,
     Station,
     StationComputer,
@@ -28,7 +36,11 @@ from app.models import (
     utcnow,
 )
 from app.services.rag_knowledge import answer_field_question, search_knowledge_articles
-from app.services.seed import create_default_station_computer, create_standard_station_assets
+from app.services.seed import (
+    compute_cert_status,
+    create_default_station_computer_and_apps,
+    create_standard_station_assets,
+)
 from app.services.telegram_bot import telegram_service
 
 
@@ -57,24 +69,27 @@ def _compute_layer_status(assets: List[MonitoredAsset], layer: str) -> str:
 def _recompute_station_statuses(station: Station, session: Session) -> None:
     assets = list(session.exec(select(MonitoredAsset).where(MonitoredAsset.station_id == station.id)).all())
     pcs = list(session.exec(select(StationComputer).where(StationComputer.station_id == station.id)).all())
+    apps = list(session.exec(select(MonitoredSystemApp).where(MonitoredSystemApp.station_id == station.id)).all())
 
     station.pista_status = _compute_layer_status(assets, "PISTA")
+
     rede = _compute_layer_status(assets, "REDE_LOCAL")
-    if any(p.overall_health in ("CRITICAL", "OFFLINE") for p in pcs):
+    if any(p.overall_health in ("CRITICAL", "OFFLINE") for p in pcs) or any(a.status != "RUNNING" for a in apps):
         rede = "CRITICAL"
     elif rede == "OK" and any(p.overall_health == "WARNING" for p in pcs):
         rede = "WARNING"
     station.rede_status = rede
 
-    station.nuvem_status = _compute_layer_status(assets, "NUVEM_FISCAL")
-    if station.cert_days_remaining <= 0:
-        station.nuvem_status = "CRITICAL"
-    elif station.cert_days_remaining <= 15 and station.nuvem_status == "OK":
-        station.nuvem_status = "WARNING"
+    nuvem = _compute_layer_status(assets, "NUVEM_FISCAL")
+    if not station.internet_online or station.cert_days_remaining <= 0:
+        nuvem = "CRITICAL"
+    elif station.cert_days_remaining <= 15 and nuvem == "OK":
+        nuvem = "WARNING"
+    station.nuvem_status = nuvem
 
     statuses = {station.pista_status, station.rede_status, station.nuvem_status}
     if "CRITICAL" in statuses:
-        station.overall_status = "CRITICAL" if station.pista_status == "CRITICAL" else "DEGRADED"
+        station.overall_status = "CRITICAL" if (station.pista_status == "CRITICAL" or not station.internet_online) else "DEGRADED"
     elif "WARNING" in statuses:
         station.overall_status = "DEGRADED"
     else:
@@ -143,16 +158,22 @@ async def _create_incident_and_notify(
 def get_noc_overview(session: Session = Depends(get_session)) -> Dict[str, Any]:
     stations = session.exec(select(Station)).all()
     pcs = session.exec(select(StationComputer)).all()
+    apps = session.exec(select(MonitoredSystemApp)).all()
+    certs = session.exec(select(DigitalCertificate)).all()
     open_incidents = session.exec(
         select(Incident).where(col(Incident.status).in_(["OPEN", "AWAITING_APPROVAL", "APPROVED_QUEUED", "ESCALATED"]))
     ).all()
     pending_approvals = session.exec(
         select(ActionApproval).where(ActionApproval.status == "PENDING")
     ).all()
-    expiring_certs = [s for s in stations if s.cert_days_remaining <= 15]
     primary_llm = session.exec(
         select(LLMProviderConfig).where(LLMProviderConfig.is_primary == True)  # noqa: E712
     ).first()
+
+    today = date.today()
+    expiring_certs_count = sum(1 for c in certs if (c.expiration_date - today).days <= 15) if certs else sum(
+        1 for s in stations if s.cert_days_remaining <= 15
+    )
 
     return {
         "kpis": {
@@ -162,10 +183,12 @@ def get_noc_overview(session: Session = Depends(get_session)) -> Dict[str, Any]:
             "my_scope_incidents": sum(1 for i in open_incidents if i.responsible_party == "REPRESENTANTE"),
             "third_party_incidents": sum(1 for i in open_incidents if i.responsible_party != "REPRESENTANTE"),
             "pending_approvals": len(pending_approvals),
-            "expiring_certificates": len(expiring_certs),
+            "expiring_certificates": expiring_certs_count,
             "total_pcs": len(pcs),
             "pcs_online": sum(1 for p in pcs if p.is_online),
             "pcs_alert": sum(1 for p in pcs if p.overall_health != "OK"),
+            "apps_alert": sum(1 for a in apps if a.status != "RUNNING"),
+            "internet_offline": sum(1 for s in stations if not s.internet_online),
         },
         "active_llm": {
             "name": primary_llm.name if primary_llm else "Motor Determinístico Local",
@@ -178,7 +201,491 @@ def get_noc_overview(session: Session = Depends(get_session)) -> Dict[str, Any]:
     }
 
 
-# --- Monitoramento de Computadores / PCs (HD/SSD SMART, Memória RAM, Rede ON/OFF) ---
+# --- 1) Aplicativos do Sistema (Gerenciador PDV, MetaPista e Global) ---
+
+@router.get("/system-apps")
+def list_system_apps(
+    station_id: Optional[int] = Query(default=None),
+    app_code: Optional[str] = Query(default=None),
+    session: Session = Depends(get_session),
+) -> Dict[str, Any]:
+    stmt = select(MonitoredSystemApp).order_by(col(MonitoredSystemApp.station_id), col(MonitoredSystemApp.id))
+    if station_id:
+        stmt = stmt.where(MonitoredSystemApp.station_id == station_id)
+    if app_code:
+        stmt = stmt.where(MonitoredSystemApp.app_code == app_code.upper())
+    apps = list(session.exec(stmt).all())
+    stations_map = {s.id: s for s in session.exec(select(Station)).all()}
+
+    items = []
+    for a in apps:
+        st = stations_map.get(a.station_id)
+        items.append(
+            {
+                "app": a,
+                "station_name": st.name if st else f"Posto #{a.station_id}",
+                "neighborhood": st.neighborhood if st else "",
+            }
+        )
+
+    return {
+        "summary": {
+            "total_apps": len(apps),
+            "running": sum(1 for a in apps if a.status == "RUNNING"),
+            "frozen": sum(1 for a in apps if a.status == "FROZEN"),
+            "stopped": sum(1 for a in apps if a.status == "STOPPED"),
+            "gerenciador_pdv_issues": sum(1 for a in apps if a.app_code == "GERENCIADOR_PDV" and a.status != "RUNNING"),
+            "metapista_issues": sum(1 for a in apps if a.app_code == "METAPISTA" and a.status != "RUNNING"),
+            "global_issues": sum(1 for a in apps if a.app_code == "GLOBAL" and a.status != "RUNNING"),
+        },
+        "items": items,
+    }
+
+
+@router.post("/system-apps")
+def create_system_app(body: MonitoredAppCreateUpdate, session: Session = Depends(get_session)) -> MonitoredSystemApp:
+    st = session.get(Station, body.station_id)
+    if not st:
+        raise HTTPException(status_code=404, detail="Posto não encontrado")
+    app_rec = MonitoredSystemApp(
+        station_id=body.station_id,
+        computer_id=body.computer_id,
+        machine_name=body.machine_name.strip() or "Servidor Retaguarda",
+        app_code=body.app_code.strip().upper(),
+        app_name=body.app_name.strip(),
+        exe_name=body.exe_name.strip(),
+        executable_path=body.executable_path.strip(),
+        version=body.version.strip() or "v2026",
+        status="RUNNING",
+        pid=4100,
+        memory_mb=120.0,
+        cpu_percent=2.0,
+        allow_remote_restart=body.allow_remote_restart,
+    )
+    session.add(app_rec)
+    session.commit()
+    session.refresh(app_rec)
+    return app_rec
+
+
+@router.post("/system-apps/{app_id}/restart-approved")
+def restart_system_app_approved(app_id: int, session: Session = Depends(get_session)) -> Dict[str, Any]:
+    """Audit human approval and restart/reopen Gerenciador PDV, MetaPista, or Global."""
+    app_rec = session.get(MonitoredSystemApp, app_id)
+    if not app_rec:
+        raise HTTPException(status_code=404, detail="Aplicativo não encontrado")
+    if not app_rec.allow_remote_restart:
+        raise HTTPException(status_code=403, detail="Este aplicativo não está liberado na whitelist de reinício.")
+
+    now = utcnow()
+    app_rec.status = "RUNNING"
+    app_rec.pid = 4890
+    app_rec.cpu_percent = 2.1
+    app_rec.memory_mb = 142.0
+    app_rec.updated_at = now
+    session.add(app_rec)
+
+    st = session.get(Station, app_rec.station_id)
+    if st:
+        _recompute_station_statuses(st, session)
+    session.commit()
+    session.refresh(app_rec)
+    return {
+        "status": "restarted",
+        "message": f"Aplicativo '{app_rec.app_name}' ({app_rec.exe_name}) reaberto com aprovação auditada em {app_rec.machine_name}.",
+        "app": app_rec,
+    }
+
+
+@router.post("/system-apps/{app_id}/toggle-status")
+async def toggle_system_app_status(app_id: int, session: Session = Depends(get_session)) -> Dict[str, Any]:
+    """Simulate freezing/stopping or recovering an application and trigger AI triage when it stops."""
+    app_rec = session.get(MonitoredSystemApp, app_id)
+    if not app_rec:
+        raise HTTPException(status_code=404, detail="Aplicativo não encontrado")
+
+    if app_rec.status == "RUNNING":
+        app_rec.status = "FROZEN"
+        app_rec.cpu_percent = 49.0
+    else:
+        app_rec.status = "RUNNING"
+        app_rec.pid = 4512
+        app_rec.cpu_percent = 2.0
+    app_rec.updated_at = utcnow()
+    session.add(app_rec)
+
+    st = session.get(Station, app_rec.station_id)
+    incident_created = None
+    if st:
+        _recompute_station_statuses(st, session)
+        session.commit()
+        if app_rec.status != "RUNNING":
+            symptom = f"Aplicativo parado/travado: {app_rec.app_name} ({app_rec.exe_name}) em {app_rec.machine_name}"
+            diag = await analyze_station_anomaly(
+                station=st,
+                assets=[],
+                symptom_hint=symptom,
+                raw_log_excerpt=f"[APP-WATCH] {app_rec.exe_name} entrou em estado {app_rec.status}",
+                cert_days_remaining=st.cert_days_remaining,
+                session=session,
+            )
+            incident_created = await _create_incident_and_notify(st, diag, symptom, session)
+    else:
+        session.commit()
+
+    session.refresh(app_rec)
+    return {"app": app_rec, "incident_created": bool(incident_created)}
+
+
+@router.delete("/system-apps/{app_id}")
+def delete_system_app(app_id: int, session: Session = Depends(get_session)) -> Dict[str, Any]:
+    app_rec = session.get(MonitoredSystemApp, app_id)
+    if not app_rec:
+        raise HTTPException(status_code=404, detail="Aplicativo não encontrado")
+    session.delete(app_rec)
+    session.commit()
+    return {"deleted": True, "app_id": app_id}
+
+
+# --- 2) Controle de Vencimentos de Certificados Digitais ---
+
+@router.get("/certificates")
+def list_digital_certificates(session: Session = Depends(get_session)) -> Dict[str, Any]:
+    certs = list(session.exec(select(DigitalCertificate).order_by(col(DigitalCertificate.expiration_date))).all())
+    stations_map = {s.id: s for s in session.exec(select(Station)).all()}
+    today = date.today()
+
+    items = []
+    for cert in certs:
+        days_rem = (cert.expiration_date - today).days
+        new_st = compute_cert_status(days_rem)
+        if cert.days_remaining != days_rem or cert.status != new_st:
+            cert.days_remaining = days_rem
+            cert.status = new_st
+            session.add(cert)
+
+        st = stations_map.get(cert.station_id)
+        manager_name = st.manager_name if st else "Gerente"
+        st_name = st.name if st else cert.holder_name
+        exp_str = cert.expiration_date.strftime("%d/%m/%Y")
+        status_phrase = "VENCEU" if days_rem < 0 else f"vence em {days_rem} dia(s) ({exp_str})"
+        renewal_msg = (
+            f"Olá {manager_name}, aviso preventivo da QOS Tec: o Certificado Digital ({cert.cert_type}) "
+            f"do {st_name} (CNPJ {cert.cnpj}) {status_phrase}. "
+            "Por favor, providenciem a renovação junto à contabilidade/certificadora e nos enviem o novo arquivo .PFX para instalarmos remotamente sem parar o faturamento."
+        )
+        items.append(
+            {
+                "certificate": cert,
+                "station_name": st_name,
+                "neighborhood": st.neighborhood if st else "",
+                "manager_name": manager_name,
+                "manager_phone": st.manager_phone if st else "",
+                "renewal_whatsapp_message": renewal_msg,
+            }
+        )
+    session.commit()
+
+    return {
+        "summary": {
+            "total": len(certs),
+            "ok_gt_30d": sum(1 for c in certs if c.days_remaining > 30),
+            "attention_16_30d": sum(1 for c in certs if 16 <= c.days_remaining <= 30),
+            "urgent_le_15d": sum(1 for c in certs if 0 <= c.days_remaining <= 15),
+            "expired": sum(1 for c in certs if c.days_remaining < 0),
+        },
+        "items": items,
+    }
+
+
+@router.post("/certificates")
+def create_digital_certificate(body: CertificateCreateUpdate, session: Session = Depends(get_session)) -> DigitalCertificate:
+    st = session.get(Station, body.station_id)
+    if not st:
+        raise HTTPException(status_code=404, detail="Posto não encontrado")
+    days_rem = (body.expiration_date - date.today()).days
+    cert = DigitalCertificate(
+        station_id=body.station_id,
+        holder_name=body.holder_name.strip() or st.name,
+        cnpj=body.cnpj.strip() or st.cnpj,
+        cert_type=body.cert_type.strip().upper(),
+        issuer=body.issuer.strip(),
+        applied_to=body.applied_to.strip(),
+        expiration_date=body.expiration_date,
+        days_remaining=days_rem,
+        status=compute_cert_status(days_rem),
+        notes=body.notes.strip(),
+    )
+    session.add(cert)
+
+    st.cert_days_remaining = days_rem
+    _recompute_station_statuses(st, session)
+    session.commit()
+    session.refresh(cert)
+    return cert
+
+
+@router.put("/certificates/{cert_id}")
+def update_digital_certificate(
+    cert_id: int,
+    body: CertificateCreateUpdate,
+    session: Session = Depends(get_session),
+) -> DigitalCertificate:
+    cert = session.get(DigitalCertificate, cert_id)
+    if not cert:
+        raise HTTPException(status_code=404, detail="Certificado não encontrado")
+    days_rem = (body.expiration_date - date.today()).days
+    cert.holder_name = body.holder_name.strip()
+    cert.cnpj = body.cnpj.strip()
+    cert.cert_type = body.cert_type.strip().upper()
+    cert.issuer = body.issuer.strip()
+    cert.applied_to = body.applied_to.strip()
+    cert.expiration_date = body.expiration_date
+    cert.days_remaining = days_rem
+    cert.status = compute_cert_status(days_rem)
+    cert.notes = body.notes.strip()
+    cert.updated_at = utcnow()
+    session.add(cert)
+
+    st = session.get(Station, cert.station_id)
+    if st:
+        st.cert_days_remaining = days_rem
+        _recompute_station_statuses(st, session)
+    session.commit()
+    session.refresh(cert)
+    return cert
+
+
+@router.delete("/certificates/{cert_id}")
+def delete_digital_certificate(cert_id: int, session: Session = Depends(get_session)) -> Dict[str, Any]:
+    cert = session.get(DigitalCertificate, cert_id)
+    if not cert:
+        raise HTTPException(status_code=404, detail="Certificado não encontrado")
+    session.delete(cert)
+    session.commit()
+    return {"deleted": True, "cert_id": cert_id}
+
+
+# --- 3) Controle de Internet Fora & Histórico de Quedas ---
+
+@router.get("/internet")
+def get_internet_monitoring(session: Session = Depends(get_session)) -> Dict[str, Any]:
+    stations = list(session.exec(select(Station)).all())
+    outages = list(session.exec(select(InternetOutage).order_by(col(InternetOutage.started_at).desc())).all())
+    stations_map = {s.id: s for s in stations}
+
+    station_links = []
+    for st in stations:
+        st_outages = [o for o in outages if o.station_id == st.id]
+        downtime_min = round(sum(o.duration_minutes for o in st_outages), 1)
+        station_links.append(
+            {
+                "station_id": st.id,
+                "station_code": st.code,
+                "station_name": st.name,
+                "neighborhood": st.neighborhood,
+                "isp_name": st.isp_name,
+                "has_backup_link": st.has_backup_link,
+                "internet_online": st.internet_online,
+                "wan_latency_ms": st.wan_latency_ms if st.internet_online else None,
+                "public_ip": st.public_ip,
+                "outage_count": len(st_outages),
+                "total_downtime_minutes": downtime_min,
+                "contingency_pending_nfce": st.contingency_pending_nfce,
+            }
+        )
+
+    outage_items = []
+    for o in outages[:40]:
+        st = stations_map.get(o.station_id)
+        outage_items.append(
+            {
+                "outage": o,
+                "station_name": st.name if st else f"Posto #{o.station_id}",
+                "neighborhood": st.neighborhood if st else "",
+            }
+        )
+
+    return {
+        "summary": {
+            "total_stations": len(stations),
+            "stations_online": sum(1 for s in stations if s.internet_online),
+            "stations_offline": sum(1 for s in stations if not s.internet_online),
+            "stations_without_backup": sum(1 for s in stations if not s.has_backup_link),
+            "total_outages_logged": len(outages),
+            "total_downtime_minutes": round(sum(o.duration_minutes for o in outages), 1),
+        },
+        "links": station_links,
+        "outages": outage_items,
+    }
+
+
+@router.put("/stations/{station_id}/internet-config")
+def update_station_internet_config(
+    station_id: int,
+    body: InternetConfigUpdate,
+    session: Session = Depends(get_session),
+) -> Station:
+    st = session.get(Station, station_id)
+    if not st:
+        raise HTTPException(status_code=404, detail="Posto não encontrado")
+    st.isp_name = body.isp_name.strip()
+    st.has_backup_link = body.has_backup_link
+    if body.public_ip.strip():
+        st.public_ip = body.public_ip.strip()
+    session.add(st)
+    session.commit()
+    session.refresh(st)
+    return st
+
+
+@router.post("/stations/{station_id}/internet-toggle")
+async def toggle_station_internet_state(station_id: int, session: Session = Depends(get_session)) -> Dict[str, Any]:
+    """Register/simulate internet outage start or recovery, automatically calculating duration_minutes."""
+    st = session.get(Station, station_id)
+    if not st:
+        raise HTTPException(status_code=404, detail="Posto não encontrado")
+
+    now = utcnow()
+    if st.internet_online:
+        st.internet_online = False
+        st.contingency_pending_nfce = max(st.contingency_pending_nfce, 4)
+        outage = InternetOutage(
+            station_id=st.id,
+            isp_name=st.isp_name,
+            used_backup_link=st.has_backup_link,
+            started_at=now,
+            status="ONGOING",
+            contingency_nfce_count=st.contingency_pending_nfce,
+            notes="Queda detectada no link principal; caixa operando em contingência offline.",
+        )
+        session.add(outage)
+        _recompute_station_statuses(st, session)
+        session.commit()
+
+        inet_asset = AssetHeartbeatItem(
+            name=f"Link WAN ({st.isp_name})",
+            asset_type="INTERNET",
+            layer="NUVEM_FISCAL",
+            target="1.1.1.1:53",
+            status="CRITICAL",
+            details="Sem acesso externo",
+        )
+        diag = await analyze_station_anomaly(
+            station=st,
+            assets=[inet_asset],
+            symptom_hint=f"Internet Fora no {st.name} ({st.isp_name})",
+            cert_days_remaining=st.cert_days_remaining,
+            contingency_pending_nfce=st.contingency_pending_nfce,
+            session=session,
+        )
+        await _create_incident_and_notify(st, diag, f"Queda de internet ({st.isp_name})", session)
+    else:
+        st.internet_online = True
+        st.contingency_pending_nfce = 0
+        ongoing = session.exec(
+            select(InternetOutage).where(
+                InternetOutage.station_id == st.id,
+                InternetOutage.status == "ONGOING",
+            )
+        ).all()
+        for o in ongoing:
+            o.ended_at = now
+            s_naive = o.started_at.replace(tzinfo=None)
+            e_naive = now.replace(tzinfo=None)
+            o.duration_minutes = round(max(1.0, (e_naive - s_naive).total_seconds() / 60.0), 1)
+            o.status = "RESOLVED"
+            o.notes = f"{o.notes} Link restabelecido e notas sincronizadas."
+            session.add(o)
+        _recompute_station_statuses(st, session)
+        session.commit()
+
+    session.refresh(st)
+    return {"station_id": st.id, "internet_online": st.internet_online}
+
+
+# --- 4) Central de Acesso Remoto (AnyDesk + RustDesk) ---
+
+@router.get("/remote-access")
+def list_remote_access_hosts(session: Session = Depends(get_session)) -> Dict[str, Any]:
+    pcs = list(session.exec(select(StationComputer).order_by(col(StationComputer.station_id), col(StationComputer.id))).all())
+    stations_map = {s.id: s for s in session.exec(select(Station)).all()}
+
+    items = []
+    for pc in pcs:
+        st = stations_map.get(pc.station_id)
+        clean_anydesk = pc.anydesk_id.replace(" ", "")
+        clean_rustdesk = pc.rustdesk_id.replace(" ", "")
+        items.append(
+            {
+                "computer": pc,
+                "station_name": st.name if st else f"Posto #{pc.station_id}",
+                "neighborhood": st.neighborhood if st else "",
+                "manager_phone": st.manager_phone if st else "",
+                "anydesk_uri": f"anydesk:{clean_anydesk}" if clean_anydesk else "",
+                "rustdesk_uri": f"rustdesk://connection/new/{clean_rustdesk}" if clean_rustdesk else "",
+            }
+        )
+
+    return {
+        "summary": {
+            "total_hosts": len(pcs),
+            "anydesk_ready": sum(1 for p in pcs if p.anydesk_id and p.anydesk_status == "ONLINE"),
+            "rustdesk_ready": sum(1 for p in pcs if p.rustdesk_id and p.rustdesk_status == "ONLINE"),
+            "daemon_offline": sum(
+                1 for p in pcs if p.is_online and (p.anydesk_status == "OFFLINE" or p.rustdesk_status == "OFFLINE")
+            ),
+        },
+        "items": items,
+    }
+
+
+@router.put("/computers/{pc_id}/remote-access")
+def update_computer_remote_access(
+    pc_id: int,
+    body: RemoteAccessUpdate,
+    session: Session = Depends(get_session),
+) -> StationComputer:
+    pc = session.get(StationComputer, pc_id)
+    if not pc:
+        raise HTTPException(status_code=404, detail="Computador não encontrado")
+    pc.anydesk_id = body.anydesk_id.strip()
+    pc.rustdesk_id = body.rustdesk_id.strip()
+    pc.remote_alias = body.remote_alias.strip()
+    pc.anydesk_status = "ONLINE" if (pc.anydesk_id and pc.is_online) else ("OFFLINE" if pc.anydesk_id else "NOT_CONFIGURED")
+    pc.rustdesk_status = "ONLINE" if (pc.rustdesk_id and pc.is_online) else ("OFFLINE" if pc.rustdesk_id else "NOT_CONFIGURED")
+    pc.updated_at = utcnow()
+    session.add(pc)
+    session.commit()
+    session.refresh(pc)
+    return pc
+
+
+@router.post("/computers/{pc_id}/unlock-remote")
+def unlock_computer_remote_daemon(
+    pc_id: int,
+    tool: str = Query(default="anydesk"),
+    session: Session = Depends(get_session),
+) -> Dict[str, Any]:
+    pc = session.get(StationComputer, pc_id)
+    if not pc:
+        raise HTTPException(status_code=404, detail="Computador não encontrado")
+    if tool.lower() == "rustdesk":
+        pc.rustdesk_status = "ONLINE"
+    else:
+        pc.anydesk_status = "ONLINE"
+    pc.updated_at = utcnow()
+    session.add(pc)
+    session.commit()
+    session.refresh(pc)
+    return {
+        "status": "ok",
+        "message": f"Serviço {tool.upper()} reiniciado remotamente via Edge Agent em '{pc.machine_name}'. Conexão liberada!",
+        "computer": pc,
+    }
+
+
+# --- Monitoramento de Computadores / PCs ---
 
 @router.get("/computers")
 def list_all_computers(
@@ -247,6 +754,10 @@ def add_station_computer(
         disk_type=body.disk_type.strip().upper() or "SSD",
         disk_model=body.disk_model.strip() or "SSD Principal",
         disk_smart_status="OK",
+        anydesk_id=body.anydesk_id.strip(),
+        anydesk_status="ONLINE" if body.anydesk_id.strip() else "NOT_CONFIGURED",
+        rustdesk_id=body.rustdesk_id.strip(),
+        rustdesk_status="ONLINE" if body.rustdesk_id.strip() else "NOT_CONFIGURED",
         overall_health="OK",
     )
     session.add(pc)
@@ -316,6 +827,8 @@ def create_station(body: StationCreateUpdate, session: Session = Depends(get_ses
         has_local_it=body.has_local_it,
         manager_name=body.manager_name.strip(),
         manager_phone=body.manager_phone.strip(),
+        isp_name=body.isp_name.strip() or "Brisanet Fibra",
+        has_backup_link=body.has_backup_link,
         api_key=f"qos_{secrets.token_urlsafe(18)}",
         overall_status="ONLINE",
         pista_status="OK",
@@ -334,7 +847,7 @@ def create_station(body: StationCreateUpdate, session: Session = Depends(get_ses
             atg_target=body.atg_target.strip() or "192.168.1.55:10001",
             ap_target=body.ap_target.strip() or "192.168.1.60:80",
         )
-        create_default_station_computer(session=session, station=new_station)
+        create_default_station_computer_and_apps(session=session, station=new_station)
         session.refresh(new_station)
 
     return new_station
@@ -368,6 +881,8 @@ def update_station(
     station.has_local_it = body.has_local_it
     station.manager_name = body.manager_name.strip()
     station.manager_phone = body.manager_phone.strip()
+    station.isp_name = body.isp_name.strip() or station.isp_name
+    station.has_backup_link = body.has_backup_link
     session.add(station)
     session.commit()
     session.refresh(station)
@@ -386,6 +901,12 @@ def delete_station(station_id: int, session: Session = Depends(get_session)) -> 
         session.delete(inc)
     for asset in session.exec(select(MonitoredAsset).where(MonitoredAsset.station_id == station_id)).all():
         session.delete(asset)
+    for app_rec in session.exec(select(MonitoredSystemApp).where(MonitoredSystemApp.station_id == station_id)).all():
+        session.delete(app_rec)
+    for cert in session.exec(select(DigitalCertificate).where(DigitalCertificate.station_id == station_id)).all():
+        session.delete(cert)
+    for out in session.exec(select(InternetOutage).where(InternetOutage.station_id == station_id)).all():
+        session.delete(out)
     for pc in session.exec(select(StationComputer).where(StationComputer.station_id == station_id)).all():
         session.delete(pc)
 
@@ -413,6 +934,7 @@ def get_station_detail(station_id: int, session: Session = Depends(get_session))
         raise HTTPException(status_code=404, detail="Posto não encontrado")
     assets = session.exec(select(MonitoredAsset).where(MonitoredAsset.station_id == station_id)).all()
     computers = session.exec(select(StationComputer).where(StationComputer.station_id == station_id)).all()
+    apps = session.exec(select(MonitoredSystemApp).where(MonitoredSystemApp.station_id == station_id)).all()
     incidents = session.exec(
         select(Incident)
         .where(Incident.station_id == station_id)
@@ -426,6 +948,7 @@ def get_station_detail(station_id: int, session: Session = Depends(get_session))
     return {
         "station": station,
         "computers": computers,
+        "system_apps": apps,
         "assets": assets,
         "incidents": incidents,
         "approvals": approvals,
@@ -447,10 +970,13 @@ def generate_station_edge_config(
         raise HTTPException(status_code=404, detail="Posto não encontrado")
 
     assets = list(session.exec(select(MonitoredAsset).where(MonitoredAsset.station_id == station_id)).all())
+    apps = list(session.exec(select(MonitoredSystemApp).where(MonitoredSystemApp.station_id == station_id)).all())
+    first_pc = session.exec(select(StationComputer).where(StationComputer.station_id == station_id)).first()
+
     resolved_central = (central_url or "").strip() or "https://alerta.anauedesign.com.br"
-    m_code = (machine_code or "").strip() or f"SRV-{station.code[:12]}"
-    m_name = (machine_name or "").strip() or "Servidor Retaguarda Principal"
-    m_role = (machine_role or "").strip() or "SERVIDOR"
+    m_code = (machine_code or "").strip() or (first_pc.machine_code if first_pc else f"SRV-{station.code[:12]}")
+    m_name = (machine_name or "").strip() or (first_pc.machine_name if first_pc else "Servidor Retaguarda Principal")
+    m_role = (machine_role or "").strip() or (first_pc.machine_role if first_pc else "SERVIDOR")
 
     def _split_host_port(target: str, default_port: int) -> tuple[str, int]:
         if ":" in target:
@@ -465,6 +991,20 @@ def generate_station_edge_config(
     cloud_lines = []
     service_lines = []
     whitelist_services = []
+    app_lines = []
+
+    for app_rec in apps:
+        safe_path = app_rec.executable_path.replace("\\", "\\\\")
+        app_lines.extend(
+            [
+                f'  - app_code: "{app_rec.app_code}"',
+                f'    app_name: "{app_rec.app_name}"',
+                f'    exe_name: "{app_rec.exe_name}"',
+                f'    executable_path: "{safe_path}"',
+                f'    version_hint: "{app_rec.version}"',
+                f"    allow_remote_restart: {str(app_rec.allow_remote_restart).lower()}",
+            ]
+        )
 
     for a in assets:
         if a.asset_type == "SERVICO_WINDOWS":
@@ -509,9 +1049,20 @@ def generate_station_edge_config(
             f'machine_name: "{m_name}"',
             f'machine_role: "{m_role}"',
             'disk_mount: "C:\\\\"',
+            f'isp_name: "{station.isp_name}"',
+            f"has_backup_link: {str(station.has_backup_link).lower()}",
             f'central_url: "{resolved_central}"',
             f'api_key: "{station.api_key}"',
             "interval_seconds: 30",
+            "",
+            "remote_access:",
+            f'  anydesk_id: "{first_pc.anydesk_id if first_pc else ""}"',
+            f'  rustdesk_id: "{first_pc.rustdesk_id if first_pc else ""}"',
+            "  monitor_anydesk: true",
+            "  monitor_rustdesk: true",
+            "",
+            "monitored_apps:",
+            *(app_lines or ["  []"]),
             "",
             "forecourt_targets:",
             *(forecourt_lines or ["  []"]),
@@ -709,7 +1260,7 @@ def execute_approved_action_simulated(approval_id: int, session: Session = Depen
     approval.executed_at = now
     approval.execution_output = (
         f"[OK] Comando '{approval.command_name}' executado com sucesso no alvo '{approval.target_name}'. "
-        "Pós-checagem: serviço Running e comunicação com PDV restabelecida."
+        "Pós-checagem: módulo/serviço em execução e comunicação restabelecida."
     )
     session.add(approval)
 
@@ -728,6 +1279,14 @@ def execute_approved_action_simulated(approval_id: int, session: Session = Depen
                 asset.details = "Running (Reiniciado via Ação Assistida)"
                 asset.updated_at = now
                 session.add(asset)
+        apps = session.exec(select(MonitoredSystemApp).where(MonitoredSystemApp.station_id == station.id)).all()
+        for app_rec in apps:
+            if app_rec.app_code == approval.target_name or app_rec.exe_name == approval.target_name:
+                app_rec.status = "RUNNING"
+                app_rec.pid = 4812
+                app_rec.cpu_percent = 2.0
+                app_rec.updated_at = now
+                session.add(app_rec)
         _recompute_station_statuses(station, session)
 
     session.commit()
@@ -782,12 +1341,46 @@ async def ingest_edge_heartbeat(
         raise HTTPException(status_code=401, detail="api_key inválida para este posto")
 
     now = utcnow()
+    was_internet_online = station.internet_online
     station.last_heartbeat = now
     station.cert_days_remaining = payload.cert_days_remaining
     station.disk_free_pct = payload.disk_free_pct
     station.contingency_pending_nfce = payload.contingency_pending_nfce
+    station.internet_online = payload.internet_online
+    if payload.isp_name:
+        station.isp_name = payload.isp_name
+    if payload.has_backup_link is not None:
+        station.has_backup_link = payload.has_backup_link
+
+    # Track Internet Outage transitions automatically
+    if was_internet_online and not payload.internet_online and station.id is not None:
+        session.add(
+            InternetOutage(
+                station_id=station.id,
+                isp_name=station.isp_name,
+                used_backup_link=station.has_backup_link,
+                started_at=now,
+                status="ONGOING",
+                contingency_nfce_count=payload.contingency_pending_nfce,
+                notes="Detectado automaticamente pelo Edge Agent",
+            )
+        )
+    elif not was_internet_online and payload.internet_online and station.id is not None:
+        for o in session.exec(
+            select(InternetOutage).where(
+                InternetOutage.station_id == station.id,
+                InternetOutage.status == "ONGOING",
+            )
+        ).all():
+            o.ended_at = now
+            o.duration_minutes = round(
+                max(1.0, (now.replace(tzinfo=None) - o.started_at.replace(tzinfo=None)).total_seconds() / 60.0), 1
+            )
+            o.status = "RESOLVED"
+            session.add(o)
 
     pc_alert_hint = ""
+    current_pc: Optional[StationComputer] = None
     if payload.pc_telemetry and station.id is not None:
         pct = payload.pc_telemetry
         existing_pc = session.exec(
@@ -817,6 +1410,12 @@ async def ingest_edge_heartbeat(
             existing_pc.disk_model = pct.disk_model
             existing_pc.disk_smart_status = pct.disk_smart_status
             existing_pc.uptime_hours = pct.uptime_hours
+            if pct.anydesk_id:
+                existing_pc.anydesk_id = pct.anydesk_id
+            existing_pc.anydesk_status = pct.anydesk_status or existing_pc.anydesk_status
+            if pct.rustdesk_id:
+                existing_pc.rustdesk_id = pct.rustdesk_id
+            existing_pc.rustdesk_status = pct.rustdesk_status or existing_pc.rustdesk_status
             existing_pc.last_seen = now
             existing_pc.updated_at = now
             existing_pc.overall_health = compute_pc_overall_health(existing_pc)
@@ -844,11 +1443,16 @@ async def ingest_edge_heartbeat(
                 disk_model=pct.disk_model,
                 disk_smart_status=pct.disk_smart_status,
                 uptime_hours=pct.uptime_hours,
+                anydesk_id=pct.anydesk_id,
+                anydesk_status=pct.anydesk_status,
+                rustdesk_id=pct.rustdesk_id,
+                rustdesk_status=pct.rustdesk_status,
                 last_seen=now,
                 updated_at=now,
             )
             current_pc.overall_health = compute_pc_overall_health(current_pc)
             session.add(current_pc)
+            session.flush()
 
         if prev_health == "OK" and current_pc.overall_health in ("WARNING", "CRITICAL", "OFFLINE"):
             if not current_pc.is_online:
@@ -860,6 +1464,48 @@ async def ingest_edge_heartbeat(
                 )
             elif current_pc.ram_percent >= 85.0:
                 pc_alert_hint = f"Memória RAM saturada ({current_pc.ram_percent}%) em {current_pc.machine_name}"
+
+    # Upsert System Applications (Gerenciador PDV, MetaPista, Global)
+    app_alert_hint = ""
+    if payload.system_apps and station.id is not None:
+        existing_apps = {
+            a.app_code: a
+            for a in session.exec(select(MonitoredSystemApp).where(MonitoredSystemApp.station_id == station.id)).all()
+        }
+        for app_item in payload.system_apps:
+            prev_app = existing_apps.get(app_item.app_code)
+            if prev_app:
+                if prev_app.status == "RUNNING" and app_item.status != "RUNNING":
+                    app_alert_hint = f"Aplicativo parado: {app_item.app_name} ({app_item.exe_name})"
+                prev_app.status = app_item.status
+                prev_app.pid = app_item.pid
+                prev_app.memory_mb = app_item.memory_mb
+                prev_app.cpu_percent = app_item.cpu_percent
+                if app_item.version:
+                    prev_app.version = app_item.version
+                prev_app.updated_at = now
+                session.add(prev_app)
+            else:
+                if app_item.status != "RUNNING":
+                    app_alert_hint = f"Aplicativo parado: {app_item.app_name} ({app_item.exe_name})"
+                session.add(
+                    MonitoredSystemApp(
+                        station_id=station.id,
+                        computer_id=current_pc.id if current_pc else None,
+                        machine_name=current_pc.machine_name if current_pc else "Servidor Principal",
+                        app_code=app_item.app_code,
+                        app_name=app_item.app_name,
+                        exe_name=app_item.exe_name,
+                        executable_path=app_item.executable_path,
+                        version=app_item.version,
+                        status=app_item.status,
+                        pid=app_item.pid,
+                        memory_mb=app_item.memory_mb,
+                        cpu_percent=app_item.cpu_percent,
+                        allow_remote_restart=app_item.allow_remote_restart,
+                        updated_at=now,
+                    )
+                )
 
     existing_assets = {
         a.target: a
@@ -903,11 +1549,11 @@ async def ingest_edge_heartbeat(
     session.commit()
 
     created_incident = None
-    if newly_failing or pc_alert_hint or payload.cert_days_remaining <= 15:
+    if newly_failing or app_alert_hint or pc_alert_hint or payload.cert_days_remaining <= 15:
         symptom = (
             f"Falha detectada pelo Edge Agent em: {', '.join(a.name for a in newly_failing)}"
             if newly_failing
-            else (pc_alert_hint or f"Certificado Digital A1 com {payload.cert_days_remaining} dias restantes")
+            else (app_alert_hint or pc_alert_hint or f"Certificado Digital A1 com {payload.cert_days_remaining} dias restantes")
         )
         diagnosis = await analyze_station_anomaly(
             station=station,

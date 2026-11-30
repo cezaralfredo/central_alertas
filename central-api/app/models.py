@@ -1,4 +1,4 @@
-from datetime import datetime, timezone
+from datetime import date, datetime, timezone
 from typing import List, Optional
 from sqlmodel import Field, SQLModel
 
@@ -20,11 +20,16 @@ class Station(SQLModel, table=True):
     has_local_it: bool = False
     manager_name: str = ""
     manager_phone: str = ""
+    isp_name: str = "Brisanet Fibra"
+    has_backup_link: bool = False
+    internet_online: bool = True
+    wan_latency_ms: float = 18.0
+    public_ip: str = ""
     api_key: str = "qos-demo-key"
-    overall_status: str = "ONLINE"  # ONLINE | DEGRADED | CRITICAL | OFFLINE
-    pista_status: str = "OK"        # OK | WARNING | CRITICAL
-    rede_status: str = "OK"         # OK | WARNING | CRITICAL
-    nuvem_status: str = "OK"        # OK | WARNING | CRITICAL
+    overall_status: str = "ONLINE"
+    pista_status: str = "OK"
+    rede_status: str = "OK"
+    nuvem_status: str = "OK"
     cert_days_remaining: int = 90
     disk_free_pct: float = 65.0
     contingency_pending_nfce: int = 0
@@ -37,7 +42,7 @@ class StationComputer(SQLModel, table=True):
     station_id: int = Field(index=True, foreign_key="station.id")
     machine_code: str = Field(index=True)
     machine_name: str
-    machine_role: str = "SERVIDOR"  # SERVIDOR | PDV_CAIXA | CONVENIENCIA | ESCRITORIO
+    machine_role: str = "SERVIDOR"
     hostname: str = ""
     os_info: str = "Windows 11 Pro"
     local_ip: str = "192.168.1.10"
@@ -50,13 +55,64 @@ class StationComputer(SQLModel, table=True):
     disk_total_gb: float = 240.0
     disk_free_gb: float = 156.0
     disk_free_pct: float = 65.0
-    disk_type: str = "SSD"          # SSD | NVME | HDD
+    disk_type: str = "SSD"
     disk_model: str = "Kingston SSD 240GB"
-    disk_smart_status: str = "OK"   # OK | WARNING | CRITICAL
+    disk_smart_status: str = "OK"
     uptime_hours: float = 72.0
-    overall_health: str = "OK"      # OK | WARNING | CRITICAL | OFFLINE
+    anydesk_id: str = ""
+    anydesk_status: str = "ONLINE"  # ONLINE | OFFLINE | NOT_CONFIGURED
+    rustdesk_id: str = ""
+    rustdesk_status: str = "ONLINE"  # ONLINE | OFFLINE | NOT_CONFIGURED
+    remote_alias: str = ""
+    overall_health: str = "OK"
     last_seen: datetime = Field(default_factory=utcnow)
     updated_at: datetime = Field(default_factory=utcnow)
+
+
+class MonitoredSystemApp(SQLModel, table=True):
+    id: Optional[int] = Field(default=None, primary_key=True)
+    station_id: int = Field(index=True, foreign_key="station.id")
+    computer_id: Optional[int] = Field(default=None, index=True)
+    machine_name: str = "Servidor Retaguarda"
+    app_code: str = "GERENCIADOR_PDV"  # GERENCIADOR_PDV | METAPISTA | GLOBAL | CUSTOM
+    app_name: str = "Gerenciador PDV"
+    exe_name: str = "GerenciadorPDV.exe"
+    executable_path: str = "C:\\IMEX\\GerenciadorPDV.exe"
+    version: str = "4.12.0"
+    status: str = "RUNNING"  # RUNNING | FROZEN | STOPPED
+    pid: Optional[int] = 4120
+    memory_mb: float = 142.0
+    cpu_percent: float = 2.5
+    allow_remote_restart: bool = True
+    updated_at: datetime = Field(default_factory=utcnow)
+
+
+class DigitalCertificate(SQLModel, table=True):
+    id: Optional[int] = Field(default=None, primary_key=True)
+    station_id: int = Field(index=True, foreign_key="station.id")
+    holder_name: str
+    cnpj: str = ""
+    cert_type: str = "A1_PFX"  # A1_PFX | A3_TOKEN
+    issuer: str = "Soluti / ICP-Brasil"
+    applied_to: str = "Servidor Fiscal (NFC-e / NFe)"
+    expiration_date: date
+    days_remaining: int = 90
+    status: str = "OK"  # OK | ATTENTION | CRITICAL | EXPIRED
+    notes: str = ""
+    updated_at: datetime = Field(default_factory=utcnow)
+
+
+class InternetOutage(SQLModel, table=True):
+    id: Optional[int] = Field(default=None, primary_key=True)
+    station_id: int = Field(index=True, foreign_key="station.id")
+    isp_name: str = "Brisanet Fibra"
+    used_backup_link: bool = False
+    started_at: datetime = Field(default_factory=utcnow)
+    ended_at: Optional[datetime] = None
+    duration_minutes: float = 0.0
+    status: str = "ONGOING"  # ONGOING | RESOLVED
+    contingency_nfce_count: int = 0
+    notes: str = ""
 
 
 class MonitoredAsset(SQLModel, table=True):
@@ -156,6 +212,8 @@ class StationCreateUpdate(SQLModel):
     has_local_it: bool = False
     manager_name: str = ""
     manager_phone: str = ""
+    isp_name: str = "Brisanet Fibra"
+    has_backup_link: bool = False
     concentrador_target: str = "192.168.1.50:1771"
     atg_target: str = "192.168.1.55:10001"
     ap_target: str = "192.168.1.60:80"
@@ -172,6 +230,43 @@ class StationComputerCreateUpdate(SQLModel):
     disk_total_gb: float = 240.0
     disk_type: str = "SSD"
     disk_model: str = "SSD 240GB"
+    anydesk_id: str = ""
+    rustdesk_id: str = ""
+
+
+class RemoteAccessUpdate(SQLModel):
+    anydesk_id: str = ""
+    rustdesk_id: str = ""
+    remote_alias: str = ""
+
+
+class MonitoredAppCreateUpdate(SQLModel):
+    station_id: int
+    computer_id: Optional[int] = None
+    machine_name: str = "Servidor Retaguarda"
+    app_code: str = "GERENCIADOR_PDV"
+    app_name: str = "Gerenciador PDV"
+    exe_name: str = "GerenciadorPDV.exe"
+    executable_path: str = "C:\\IMEX\\GerenciadorPDV.exe"
+    version: str = "4.12.0"
+    allow_remote_restart: bool = True
+
+
+class CertificateCreateUpdate(SQLModel):
+    station_id: int
+    holder_name: str
+    cnpj: str = ""
+    cert_type: str = "A1_PFX"
+    issuer: str = "Soluti / ICP-Brasil"
+    applied_to: str = "Servidor Fiscal (NFC-e / NFe)"
+    expiration_date: date
+    notes: str = ""
+
+
+class InternetConfigUpdate(SQLModel):
+    isp_name: str
+    has_backup_link: bool = False
+    public_ip: str = ""
 
 
 class PCTelemetryPayload(SQLModel):
@@ -194,6 +289,23 @@ class PCTelemetryPayload(SQLModel):
     disk_model: str = "SSD Principal"
     disk_smart_status: str = "OK"
     uptime_hours: float = 24.0
+    anydesk_id: str = ""
+    anydesk_status: str = "ONLINE"
+    rustdesk_id: str = ""
+    rustdesk_status: str = "ONLINE"
+
+
+class SystemAppHeartbeatItem(SQLModel):
+    app_code: str
+    app_name: str
+    exe_name: str
+    executable_path: str = ""
+    version: str = ""
+    status: str = "RUNNING"
+    pid: Optional[int] = None
+    memory_mb: float = 0.0
+    cpu_percent: float = 0.0
+    allow_remote_restart: bool = True
 
 
 class AssetCreateUpdate(SQLModel):
@@ -237,7 +349,11 @@ class EdgeHeartbeatPayload(SQLModel):
     cert_days_remaining: int = 90
     disk_free_pct: float = 65.0
     contingency_pending_nfce: int = 0
+    internet_online: bool = True
+    isp_name: Optional[str] = None
+    has_backup_link: Optional[bool] = None
     pc_telemetry: Optional[PCTelemetryPayload] = None
+    system_apps: List[SystemAppHeartbeatItem] = []
     assets: List[AssetHeartbeatItem] = []
     log_excerpt: str = ""
 

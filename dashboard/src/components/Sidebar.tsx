@@ -6,13 +6,17 @@ import { usePathname } from "next/navigation";
 import {
   Activity,
   AlertTriangle,
+  AppWindow,
   BarChart3,
   BookOpen,
   Building2,
   ChevronLeft,
   ChevronRight,
   Cpu,
+  FileBadge,
   FileText,
+  Globe,
+  LaptopMinimal,
   Menu,
   Monitor,
   Moon,
@@ -27,6 +31,9 @@ interface SidebarBadges {
   openIncidents: number;
   pendingApprovals: number;
   pcsAlert: number;
+  appsAlert: number;
+  expiringCerts: number;
+  internetOffline: number;
   llmProvider: string;
 }
 
@@ -39,6 +46,9 @@ export function Sidebar() {
     openIncidents: 0,
     pendingApprovals: 0,
     pcsAlert: 0,
+    appsAlert: 0,
+    expiringCerts: 0,
+    internetOffline: 0,
     llmProvider: "IA",
   });
 
@@ -73,7 +83,14 @@ export function Sidebar() {
   useEffect(() => {
     setMobileOpen(false);
     apiFetch<{
-      kpis: { open_incidents: number; pending_approvals: number; pcs_alert?: number };
+      kpis: {
+        open_incidents: number;
+        pending_approvals: number;
+        pcs_alert?: number;
+        apps_alert?: number;
+        expiring_certificates?: number;
+        internet_offline?: number;
+      };
       active_llm: { provider_type: string };
     }>("/api/v1/overview")
       .then((res) => {
@@ -81,6 +98,9 @@ export function Sidebar() {
           openIncidents: res.kpis.open_incidents || 0,
           pendingApprovals: res.kpis.pending_approvals || 0,
           pcsAlert: res.kpis.pcs_alert || 0,
+          appsAlert: res.kpis.apps_alert || 0,
+          expiringCerts: res.kpis.expiring_certificates || 0,
+          internetOffline: res.kpis.internet_offline || 0,
           llmProvider: (res.active_llm?.provider_type || "rule_based").toUpperCase(),
         });
       })
@@ -102,10 +122,24 @@ export function Sidebar() {
               ? "bg-rose-500 text-white animate-pulse"
               : "bg-amber-500/20 text-amber-300 border border-amber-500/40",
         },
+        {
+          href: "/aplicativos",
+          label: "Aplicativos Sistema",
+          icon: AppWindow,
+          badge: badges.appsAlert,
+          badgeStyle: "bg-rose-500 text-white",
+        },
+        {
+          href: "/acesso-remoto",
+          label: "Acesso Remoto",
+          icon: LaptopMinimal,
+          badge: 0,
+          badgeStyle: "",
+        },
       ],
     },
     {
-      title: "Parque & Clientes",
+      title: "Parque & Controles",
       items: [
         { href: "/stations", label: "Clientes / Postos", icon: Building2, badge: 0, badgeStyle: "" },
         {
@@ -113,6 +147,20 @@ export function Sidebar() {
           label: "PCs & Hardware",
           icon: Monitor,
           badge: badges.pcsAlert,
+          badgeStyle: "bg-amber-500/20 text-amber-300 border border-amber-500/40",
+        },
+        {
+          href: "/internet",
+          label: "Internet & Quedas",
+          icon: Globe,
+          badge: badges.internetOffline,
+          badgeStyle: "bg-rose-500 text-white animate-pulse",
+        },
+        {
+          href: "/certificados",
+          label: "Certificados Digitais",
+          icon: FileBadge,
+          badge: badges.expiringCerts,
           badgeStyle: "bg-amber-500/20 text-amber-300 border border-amber-500/40",
         },
       ],

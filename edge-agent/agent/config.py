@@ -18,19 +18,39 @@ class MonitoredServiceTarget(BaseModel):
     layer: str = "REDE_LOCAL"
 
 
+class MonitoredAppTarget(BaseModel):
+    app_code: str          # GERENCIADOR_PDV | METAPISTA | GLOBAL | CUSTOM
+    app_name: str          # Gerenciador PDV | MetaPista | Global
+    exe_name: str          # GerenciadorPDV.exe | MetaPista.exe | Global.exe
+    executable_path: str = ""
+    version_hint: str = "v2026"
+    allow_remote_restart: bool = True
+
+
+class RemoteAccessConfig(BaseModel):
+    anydesk_id: str = ""
+    rustdesk_id: str = ""
+    monitor_anydesk: bool = True
+    monitor_rustdesk: bool = True
+
+
 class EdgeAgentConfig(BaseModel):
     station_code: str = "POSTO-ALDEOTA-01"
     station_name: str = "Posto Aldeota Matriz"
     machine_code: str = "SRV-ALDEOTA-01"
     machine_name: str = "Servidor Retaguarda Principal"
-    machine_role: str = "SERVIDOR"  # SERVIDOR | PDV_CAIXA | CONVENIENCIA | ESCRITORIO
+    machine_role: str = "SERVIDOR"
     disk_mount: str = "C:\\"
+    isp_name: str = "Brisanet Fibra"
+    has_backup_link: bool = True
     central_url: str = "http://localhost:8000"
     api_key: str = "qos-demo-aldeota-key"
     interval_seconds: int = 30
     forecourt_targets: List[NetworkTarget] = Field(default_factory=list)
     cloud_targets: List[NetworkTarget] = Field(default_factory=list)
     monitored_services: List[MonitoredServiceTarget] = Field(default_factory=list)
+    monitored_apps: List[MonitoredAppTarget] = Field(default_factory=list)
+    remote_access: RemoteAccessConfig = Field(default_factory=RemoteAccessConfig)
     allowed_restart_services: List[str] = Field(default_factory=list)
     certificate_pfx_path: str = ""
     simulated_cert_days_remaining: int = 42

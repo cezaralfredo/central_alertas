@@ -60,9 +60,140 @@ export interface StationComputer {
   disk_model: string;
   disk_smart_status: string;
   uptime_hours: number;
+  anydesk_id?: string;
+  anydesk_status?: string;
+  rustdesk_id?: string;
+  rustdesk_status?: string;
+  remote_alias?: string;
   overall_health: string;
   last_seen: string;
   updated_at: string;
+}
+
+export interface MonitoredSystemApp {
+  id: number;
+  station_id: number;
+  computer_id: number | null;
+  machine_name: string;
+  app_code: string;
+  app_name: string;
+  exe_name: string;
+  executable_path: string;
+  version: string;
+  status: string;
+  pid: number | null;
+  memory_mb: number;
+  cpu_percent: number;
+  allow_remote_restart: boolean;
+  updated_at: string;
+}
+
+export interface SystemAppsResponse {
+  summary: {
+    total_apps: number;
+    running: number;
+    frozen: number;
+    stopped: number;
+    gerenciador_pdv_issues: number;
+    metapista_issues: number;
+    global_issues: number;
+  };
+  items: {
+    app: MonitoredSystemApp;
+    station_name: string;
+    neighborhood: string;
+  }[];
+}
+
+export interface DigitalCertificate {
+  id: number;
+  station_id: number;
+  holder_name: string;
+  cnpj: string;
+  cert_type: string;
+  issuer: string;
+  applied_to: string;
+  expiration_date: string;
+  days_remaining: number;
+  status: string;
+  notes: string;
+  updated_at: string;
+}
+
+export interface CertificatesResponse {
+  summary: {
+    total: number;
+    ok_gt_30d: number;
+    attention_16_30d: number;
+    urgent_le_15d: number;
+    expired: number;
+  };
+  items: {
+    certificate: DigitalCertificate;
+    station_name: string;
+    neighborhood: string;
+    manager_name: string;
+    manager_phone: string;
+    renewal_whatsapp_message: string;
+  }[];
+}
+
+export interface InternetMonitoringResponse {
+  summary: {
+    total_stations: number;
+    stations_online: number;
+    stations_offline: number;
+    stations_without_backup: number;
+    total_outages_logged: number;
+    total_downtime_minutes: number;
+  };
+  links: {
+    station_id: number;
+    station_code: string;
+    station_name: string;
+    neighborhood: string;
+    isp_name: string;
+    has_backup_link: boolean;
+    internet_online: boolean;
+    wan_latency_ms: number | null;
+    public_ip: string;
+    outage_count: number;
+    total_downtime_minutes: number;
+    contingency_pending_nfce: number;
+  }[];
+  outages: {
+    outage: {
+      id: number;
+      station_id: number;
+      isp_name: string;
+      used_backup_link: boolean;
+      started_at: string;
+      ended_at: string | null;
+      duration_minutes: number;
+      status: string;
+      contingency_nfce_count: number;
+      notes: string;
+    };
+    station_name: string;
+    neighborhood: string;
+  }[];
+}
+
+export interface RemoteAccessResponse {
+  summary: {
+    total_hosts: number;
+    anydesk_ready: number;
+    rustdesk_ready: number;
+    daemon_offline: number;
+  };
+  items: {
+    computer: StationComputer;
+    station_name: string;
+    neighborhood: string;
+    manager_phone: string;
+    anydesk_uri: string;
+    rustdesk_uri: string;
+  }[];
 }
 
 export interface ComputersFleetResponse {

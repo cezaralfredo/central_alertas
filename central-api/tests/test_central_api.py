@@ -245,4 +245,36 @@ def test_pc_hardware_and_network_monitoring(client: TestClient):
     assert sim_ssd.json()["incident"]["responsible_party"] == "TI_POSTO"
 
 
+def test_apps_certificates_internet_and_remote_access_modules(client: TestClient):
+    # 1) System Apps (Gerenciador PDV, MetaPista, Global)
+    apps = client.get("/api/v1/system-apps").json()
+    assert apps["summary"]["total_apps"] >= 12
+    frozen_app = next(i["app"] for i in apps["items"] if i["app"]["status"] != "RUNNING")
+    restarted = client.post(f"/api/v1/system-apps/{frozen_app['id']}/restart-approved")
+    assert restarted.status_code == 200
+    assert restarted.json()["app"]["status"] == "RUNNING"
+
+    # 2) Digital Certificates
+    certs = client.get("/api/v1/certificates").json()
+    assert certs["summary"]["total"] >= 4
+    assert "Certificado Digital" in certs["items"][0]["renewal_whatsapp_message"]
+
+    # 3) Internet Outages tracking
+    inet = client.get("/api/v1/internet").json()
+    assert inet["summary"]["total_stations"] >= 4
+    first_st_id = inet["links"][0]["station_id"]
+    drop_resp = client.post(f"/api/v1/stations/{first_st_id}/internet-toggle")
+    assert drop_resp.status_code == 200
+    assert drop_resp.json()["internet_online"] is False
+    rec_resp = client.post(f"/api/v1/stations/{first_st_id}/internet-toggle")
+    assert rec_resp.status_code == 200
+    assert rec_resp.json()["internet_online"] is True
+
+    # 4) Remote Access (AnyDesk + RustDesk)
+    rem = client.get("/api/v1/remote-access").json()
+    assert rem["summary"]["total_hosts"] >= 4
+    assert rem["items"][0]["anydesk_uri"].startswith("anydesk:")
+
+
+
 

@@ -4,9 +4,37 @@ machine_code: "SRV-ALDEOTA-01"
 machine_name: "Servidor Retaguarda Principal"
 machine_role: "SERVIDOR"
 disk_mount: "C:\\"
+isp_name: "Brisanet Fibra"
+has_backup_link: true
 central_url: "http://localhost:8000"
 api_key: "qos-demo-aldeota-key"
 interval_seconds: 30
+
+remote_access:
+  anydesk_id: "845 219 440"
+  rustdesk_id: "194 882 310"
+  monitor_anydesk: true
+  monitor_rustdesk: true
+
+monitored_apps:
+  - app_code: "GERENCIADOR_PDV"
+    app_name: "Gerenciador PDV"
+    exe_name: "GerenciadorPDV.exe"
+    executable_path: "C:\\IMEX\\GerenciadorPDV.exe"
+    version_hint: "4.12.0"
+    allow_remote_restart: true
+  - app_code: "METAPISTA"
+    app_name: "MetaPista (Automacao Bombas)"
+    exe_name: "MetaPista.exe"
+    executable_path: "C:\\IMEX\\MetaPista.exe"
+    version_hint: "3.8.5"
+    allow_remote_restart: true
+  - app_code: "GLOBAL"
+    app_name: "Global (Retaguarda / Sincronismo)"
+    exe_name: "Global.exe"
+    executable_path: "C:\\IMEX\\Global.exe"
+    version_hint: "5.2.1"
+    allow_remote_restart: true
 
 forecourt_targets:
   - name: "Concentrador Horustech Pista"

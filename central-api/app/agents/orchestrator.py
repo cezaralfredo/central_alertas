@@ -8,7 +8,13 @@ from app.security.sanitizer import sanitize_lgpd_text
 from app.services.rag_knowledge import search_knowledge_articles
 
 
-ALLOWED_SAFE_COMMANDS = {"restart_allowed_service", "clear_print_spooler", "run_three_layer_diagnostics"}
+ALLOWED_SAFE_COMMANDS = {
+    "restart_allowed_service",
+    "clear_print_spooler",
+    "run_three_layer_diagnostics",
+    "restart_system_application",
+    "unlock_remote_access_daemon",
+}
 
 SYSTEM_PROMPT_NOC = """Você é o Orquestrador de Agentes de IA da QOS Tec em Fortaleza - CE, especialista em automação de postos de combustíveis (ecossistema IMEX / Xpert / MetaPosto, concentradores Companytec / Horustech, consoles Veeder-Root ATG, TEF/SiTef e NFC-e SEFAZ-CE).
 
@@ -312,6 +318,35 @@ def _deterministic_specialist_triage(
             "dispatch_message": (
                 f"Olá {station.manager_name or 'equipe'}, identificamos que um dos computadores do {station.name} ficou OFFLINE na rede. "
                 "Por favor, verifiquem se a máquina está ligada e se o cabo de rede está bem conectado."
+            ),
+        }
+
+    if "gerenciador pdv" in lower_logs or "metapista" in lower_logs or "global.exe" in lower_logs or "aplicativo parado" in lower_logs:
+        target_app = (
+            "METAPISTA"
+            if "metapista" in lower_logs
+            else ("GLOBAL" if "global" in lower_logs else "GERENCIADOR_PDV")
+        )
+        return {
+            "title": f"Aplicativo Crítico Fechado/Travado ({target_app})",
+            "layer": "REDE_LOCAL",
+            "severity": "CRITICAL",
+            "responsible_party": "REPRESENTANTE",
+            "can_resolve_remotely": True,
+            "requires_onsite": False,
+            "root_cause": (
+                f"O executável do módulo {target_app} encerrou ou congelou ('Não está respondendo') na sessão do Windows do posto, "
+                "interrompendo a comunicação operacional."
+            ),
+            "recommended_action": (
+                f"Autorizar a reabertura remota assistida do aplicativo '{target_app}' via MCP e confirmar retorno imediato."
+            ),
+            "safe_remote_command": "restart_system_application",
+            "safe_remote_target": target_app,
+            "dispatch_target_role": "GERENTE_POSTO",
+            "dispatch_message": (
+                f"Olá {station.manager_name or 'Gerente'}, detectamos que o módulo {target_app} fechou/travou no {station.name} "
+                "e já estamos reabrindo remotamente para normalizar a operação."
             ),
         }
 

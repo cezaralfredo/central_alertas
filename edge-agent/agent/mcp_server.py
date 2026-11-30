@@ -7,6 +7,12 @@ except ImportError:
 
 from agent.collectors.log_sanitizer import read_sanitized_log_tail
 from agent.collectors.network import probe_tcp_target
+from agent.collectors.system_apps import (
+    check_monitored_apps,
+    check_remote_access_daemons,
+    restart_remote_access_tool,
+    restart_whitelisted_app,
+)
 from agent.collectors.system_health import collect_host_health
 from agent.collectors.windows_services import (
     check_service_status,
@@ -128,6 +134,32 @@ def clear_print_spooler(approval_token: str) -> str:
         approval_token=approval_token,
         simulate=_ctx.simulate,
     )
+
+
+@mcp.tool()
+def check_system_applications() -> Dict[str, Any]:
+    """Verifica o estado dos aplicativos do sistema (Gerenciador PDV, MetaPista, Global) e agentes AnyDesk/RustDesk."""
+    return {
+        "apps": check_monitored_apps(_ctx.config.monitored_apps, simulate=_ctx.simulate),
+        "remote_access": check_remote_access_daemons(_ctx.config.remote_access, simulate=_ctx.simulate),
+    }
+
+
+@mcp.tool()
+def restart_system_application(app_code: str, approval_token: str) -> str:
+    """Reabre/reinicia um aplicativo do sistema (Gerenciador PDV, MetaPista ou Global) mediante token de aprovação."""
+    return restart_whitelisted_app(
+        app_code=app_code,
+        targets=_ctx.config.monitored_apps,
+        approval_token=approval_token,
+        simulate=_ctx.simulate,
+    )
+
+
+@mcp.tool()
+def unlock_remote_access_daemon(tool_name: str, approval_token: str) -> str:
+    """Reinicia o serviço do AnyDesk ou RustDesk no PC do posto mediante token de aprovação humana."""
+    return restart_remote_access_tool(tool_name=tool_name, approval_token=approval_token, simulate=_ctx.simulate)
 
 
 if __name__ == "__main__":

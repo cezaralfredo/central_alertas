@@ -1,17 +1,31 @@
+from datetime import date, timedelta
 import secrets
 from sqlmodel import Session, select
 
 from app.llm.router import PROVIDER_PRESETS
 from app.models import (
     ActionApproval,
+    DigitalCertificate,
     Incident,
+    InternetOutage,
     KnowledgeArticle,
     LLMProviderConfig,
     MonitoredAsset,
+    MonitoredSystemApp,
     Station,
     StationComputer,
     utcnow,
 )
+
+
+def compute_cert_status(days_rem: int) -> str:
+    if days_rem < 0:
+        return "EXPIRED"
+    if days_rem <= 15:
+        return "CRITICAL"
+    if days_rem <= 30:
+        return "ATTENTION"
+    return "OK"
 
 
 def _seed_knowledge_articles(session: Session) -> None:
@@ -29,8 +43,8 @@ def _seed_knowledge_articles(session: Session) -> None:
             solution_steps=(
                 "1. Teste ping e socket TCP no IP fixo do concentrador (ex: 192.168.1.50 porta 1771).\n"
                 "2. Se NÃO responder ping: falha física/LAN — peça ao TI/gerente do posto para checar nobreak, switch e cabo RJ45 (oxidação por maresia é comum em Fortaleza).\n"
-                "3. Se responder ping mas todos os bicos falharem no PDV: verifique e reinicie o serviço 'ImexIntegradorPista' (DLL) no servidor (Escopo Representante).\n"
-                "4. Se apenas 1 bico/bomba não responde no concentrador: verifique se a chave da bomba foi virada para 'Manual' ou acione a Assistência Técnica Credenciada de Bombas (lacre INMETRO / placa ICOM / RS-485)."
+                "3. Se responder ping mas todos os bicos falharem no PDV: verifique se o MetaPista / Serviço Integrador está aberto e em execução (Escopo Representante).\n"
+                "4. Se apenas 1 bico/bomba não responde no concentrador: verifique se a chave da bomba foi virada para 'Manual' ou acione a Assistência Técnica Credenciada de Bombas."
             ),
         ),
         KnowledgeArticle(
@@ -42,7 +56,7 @@ def _seed_knowledge_articles(session: Session) -> None:
             scope_owner="REPRESENTANTE",
             solution_steps=(
                 "1. Peça para testar outro cartão RFID sabidamente ativo na mesma bomba.\n"
-                "2. Se outro cartão funcionar: o problema é apenas de cadastro/turno ou tag danificado — confira no IMEX WEB / Retaguarda se o frentista está ativo e reenvie a carga de cartões para a memória do concentrador.\n"
+                "2. Se outro cartão funcionar: o problema é apenas de cadastro/turno ou tag danificado — confira na Retaguarda / Global se o frentista está ativo e reenvie a carga de cartões.\n"
                 "3. Se NENHUM cartão ler naquela ilha: falha física no leitor RFID da bomba ou cabeamento RS-485 — escale para manutenção de pista/bombas."
             ),
         ),
@@ -55,8 +69,8 @@ def _seed_knowledge_articles(session: Session) -> None:
             scope_owner="TECNICO_BOMBA",
             solution_steps=(
                 "1. Teste conectividade TCP na porta do console (geralmente IP fixo porta 10001).\n"
-                "2. Se a porta TCP responder: confira o mapeamento de tanques no sistema IMEX para geração do LMC (Escopo Representante).\n"
-                "3. Se o visor físico do Veeder-Root exibir alarme de Sonda, Água Alta ou Sensor Intersticial: NÃO altere calibração — acione imediatamente a equipe especializada de manutenção de tanques/ATG."
+                "2. Se a porta TCP responder: confira o mapeamento de tanques no sistema para geração do LMC (Escopo Representante).\n"
+                "3. Se o visor físico do Veeder-Root exibir alarme de Sonda, Água Alta ou Sensor Intersticial: NÃO altere calibração — acione imediatamente a manutenção de tanques/ATG."
             ),
         ),
         KnowledgeArticle(
@@ -68,8 +82,21 @@ def _seed_knowledge_articles(session: Session) -> None:
             scope_owner="CONTADOR",
             solution_steps=(
                 "1. Verifique o código exato da rejeição no XML/log sanitizado.\n"
-                "2. Se for erro de Certificado Digital expirado ou relógio do Windows adiantado/atrasado (>5 min): ajuste NTP/horário ou importe o novo arquivo .PFX (Escopo Representante / TI).\n"
-                "3. Se for rejeição de NCM (ex: 27101259 Gasolina, 27101921 Diesel), CFOP (ex: 5656 venda de combustível a consumidor final) ou CST de ICMS Monofásico (CST 61): encaminhe ao Contador do posto para validar a parametrização tributária vigente antes de alterar o cadastro."
+                "2. Se for erro de Certificado Digital expirado ou relógio do Windows desajustado (>5 min): ajuste horário ou importe o novo arquivo .PFX na tela /certificados.\n"
+                "3. Se for rejeição de NCM (27101259 Gasolina, 27101921 Diesel), CFOP (5656) ou CST de ICMS Monofásico (CST 61): encaminhe ao Contador do posto."
+            ),
+        ),
+        KnowledgeArticle(
+            title="Aplicativos Gerenciador PDV, MetaPista e Global — Fechamento ou Congelamento",
+            category="IMEX_SISTEMA",
+            equipment_brand="IMEX / MetaPosto / Xpert",
+            tags="gerenciador pdv, metapista, global, travado, nao esta respondendo, exe",
+            symptom_keywords="gerenciador pdv fechado metapista travado global sincronismo parou",
+            scope_owner="REPRESENTANTE",
+            solution_steps=(
+                "1. Acesse o menu 'Aplicativos Sistema' (/aplicativos) para verificar qual dos 3 módulos (Gerenciador PDV, MetaPista ou Global) está STOPPED ou FROZEN.\n"
+                "2. Clique em 'Reabrir / Reiniciar com Aprovação' para encerrar a instância travada e subir novamente o executável no PC correto.\n"
+                "3. Se precisar ver a tela do operador, acesse 'Acesso Remoto' (/acesso-remoto) e conecte em 1 clique via AnyDesk ou RustDesk."
             ),
         ),
         KnowledgeArticle(
@@ -80,22 +107,8 @@ def _seed_knowledge_articles(session: Session) -> None:
             symptom_keywords="pinpad travado aguarde sitef erro smart pos lento sem sinal wifi ilha",
             scope_owner="REPRESENTANTE",
             solution_steps=(
-                "1. Caixa Fixo (Pinpad): verifique no Gerenciador de Dispositivos se a porta COM mudou por mau contato USB. Se a porta estiver OK, autorize o reinício do serviço 'SiTefService'.\n"
-                "2. Smart POS na Pista (Smart Pay): confira se o abastecimento aparece normalmente no PDV fixo do caixa.\n"
-                "3. Se aparece no caixa e falha só no Smart POS: verifique se o Access Point Wi-Fi da cobertura da pista está respondendo ping — cobertura metálica exige AP dedicado (Escopo TI do Posto)."
-            ),
-        ),
-        KnowledgeArticle(
-            title="IMEX WEB / Xpert / MetaPosto — Contingência Offline e Fechamento de Turno",
-            category="IMEX_SISTEMA",
-            equipment_brand="IMEX / Xpert / MetaPosto",
-            tags="imex web, xpert, metaposto, contingencia, offline, sincronizador, encerrante, turno",
-            symptom_keywords="contingencia fila notas presas sincronizador nuvem diferenca encerrante fechamento turno",
-            scope_owner="REPRESENTANTE",
-            solution_steps=(
-                "1. Após retorno de queda de internet, verifique se o serviço 'ImexCloudSync' está em execução.\n"
-                "2. Caso existam NFC-e presas em contingência há mais de 15 min com SEFAZ-CE online, reinicie o sincronizador ou dispare a transmissão do lote pendente.\n"
-                "3. Em divergência de encerrante no fechamento de turno: valide no log do concentrador se houve abastecimento em modo 'Manual' (fora da automação) durante manutenção na pista."
+                "1. Caixa Fixo (Pinpad): verifique no Gerenciador de Dispositivos se a porta COM mudou por mau contato USB. Se a porta estiver OK, autorize o reinício do 'SiTefService'.\n"
+                "2. Smart POS na Pista: confira se o abastecimento aparece normalmente no PDV fixo do caixa. Se falhar só no Smart POS, cheque o Access Point Wi-Fi da cobertura."
             ),
         ),
     ]
@@ -190,153 +203,416 @@ def create_standard_station_assets(
     session.commit()
 
 
-def create_default_station_computer(session: Session, station: Station) -> None:
-    existing = session.exec(select(StationComputer).where(StationComputer.station_id == station.id)).first()
-    if existing or station.id is None:
+def create_default_station_computer_and_apps(session: Session, station: Station) -> None:
+    if station.id is None:
         return
-    pc = StationComputer(
-        station_id=station.id,
-        machine_code=f"SRV-{station.code[:12]}",
-        machine_name="Servidor Retaguarda / Caixa Principal",
-        machine_role="SERVIDOR",
-        hostname=f"WIN-{station.code[:10]}",
-        os_info="Windows 11 Pro",
-        local_ip="192.168.1.10",
-        nic_speed_mbps=1000,
-        is_online=True,
-        cpu_percent=16.5,
-        ram_total_gb=8.0,
-        ram_used_gb=3.4,
-        ram_percent=42.5,
-        disk_total_gb=240.0,
-        disk_free_gb=168.0,
-        disk_free_pct=70.0,
-        disk_type="SSD",
-        disk_model="Kingston A400 240GB",
-        disk_smart_status="OK",
-        uptime_hours=48.0,
-        overall_health="OK",
-    )
-    session.add(pc)
+    pc = session.exec(select(StationComputer).where(StationComputer.station_id == station.id)).first()
+    if not pc:
+        pc = StationComputer(
+            station_id=station.id,
+            machine_code=f"SRV-{station.code[:12]}",
+            machine_name="Servidor Retaguarda / Caixa Principal",
+            machine_role="SERVIDOR",
+            hostname=f"WIN-{station.code[:10]}",
+            os_info="Windows 11 Pro",
+            local_ip="192.168.1.10",
+            nic_speed_mbps=1000,
+            is_online=True,
+            cpu_percent=16.5,
+            ram_total_gb=8.0,
+            ram_used_gb=3.4,
+            ram_percent=42.5,
+            disk_total_gb=240.0,
+            disk_free_gb=168.0,
+            disk_free_pct=70.0,
+            disk_type="SSD",
+            disk_model="Kingston A400 240GB",
+            disk_smart_status="OK",
+            uptime_hours=48.0,
+            anydesk_id=f"{810 + (station.id * 17)} 442 {190 + station.id}",
+            anydesk_status="ONLINE",
+            rustdesk_id=f"{190 + (station.id * 13)} 881 {310 + station.id}",
+            rustdesk_status="ONLINE",
+            overall_health="OK",
+        )
+        session.add(pc)
+        session.commit()
+        session.refresh(pc)
+
+    existing_app = session.exec(select(MonitoredSystemApp).where(MonitoredSystemApp.station_id == station.id)).first()
+    if not existing_app:
+        default_apps = [
+            MonitoredSystemApp(
+                station_id=station.id,
+                computer_id=pc.id,
+                machine_name=pc.machine_name,
+                app_code="GERENCIADOR_PDV",
+                app_name="Gerenciador PDV",
+                exe_name="GerenciadorPDV.exe",
+                executable_path="C:\\IMEX\\GerenciadorPDV.exe",
+                version="4.12.0",
+                status="RUNNING",
+                pid=4120,
+                memory_mb=156.0,
+                cpu_percent=3.1,
+            ),
+            MonitoredSystemApp(
+                station_id=station.id,
+                computer_id=pc.id,
+                machine_name=pc.machine_name,
+                app_code="METAPISTA",
+                app_name="MetaPista (Comunicação Concentrador)",
+                exe_name="MetaPista.exe",
+                executable_path="C:\\IMEX\\MetaPista.exe",
+                version="3.8.5",
+                status="RUNNING",
+                pid=3892,
+                memory_mb=84.5,
+                cpu_percent=1.8,
+            ),
+            MonitoredSystemApp(
+                station_id=station.id,
+                computer_id=pc.id,
+                machine_name=pc.machine_name,
+                app_code="GLOBAL",
+                app_name="Global (Retaguarda & Sincronismo)",
+                exe_name="Global.exe",
+                executable_path="C:\\IMEX\\Global.exe",
+                version="5.2.1",
+                status="RUNNING",
+                pid=5014,
+                memory_mb=210.0,
+                cpu_percent=2.4,
+            ),
+        ]
+        for app_item in default_apps:
+            session.add(app_item)
+
+    existing_cert = session.exec(select(DigitalCertificate).where(DigitalCertificate.station_id == station.id)).first()
+    if not existing_cert:
+        exp = date.today() + timedelta(days=station.cert_days_remaining or 90)
+        days_rem = (exp - date.today()).days
+        session.add(
+            DigitalCertificate(
+                station_id=station.id,
+                holder_name=station.name,
+                cnpj=station.cnpj or "00.000.000/0001-00",
+                cert_type="A1_PFX",
+                issuer="Soluti / ICP-Brasil",
+                applied_to="Servidor Fiscal (NFC-e / SEFAZ-CE)",
+                expiration_date=exp,
+                days_remaining=days_rem,
+                status=compute_cert_status(days_rem),
+            )
+        )
     session.commit()
 
 
-def _seed_demo_computers_if_empty(session: Session) -> None:
-    if session.exec(select(StationComputer)).first():
-        return
+def _seed_extended_modules_if_empty(session: Session) -> None:
     all_stations = list(session.exec(select(Station)).all())
-    for st in all_stations:
-        if st.id is None:
-            continue
-        if st.code == "POSTO-BEIRAMAR-02":
-            session.add(
-                StationComputer(
-                    station_id=st.id,
-                    machine_code="SRV-BEIRAMAR-01",
-                    machine_name="Servidor Retaguarda Beira Mar",
-                    machine_role="SERVIDOR",
-                    hostname="SRV-BEIRAMAR",
-                    os_info="Windows 10 Pro",
-                    local_ip="192.168.1.10",
-                    nic_speed_mbps=1000,
-                    is_online=True,
-                    cpu_percent=34.0,
-                    ram_total_gb=8.0,
-                    ram_used_gb=5.8,
-                    ram_percent=72.5,
-                    disk_total_gb=240.0,
-                    disk_free_gb=26.4,
-                    disk_free_pct=11.0,
-                    disk_type="SSD",
-                    disk_model="WD Green SSD 240GB",
-                    disk_smart_status="WARNING",
-                    uptime_hours=312.0,
-                    overall_health="WARNING",
+    if not all_stations:
+        return
+
+    # 1. Seed PCs if empty + backfill AnyDesk/RustDesk IDs on existing PCs
+    if not session.exec(select(StationComputer)).first():
+        for st in all_stations:
+            if st.id is None:
+                continue
+            if st.code == "POSTO-BEIRAMAR-02":
+                session.add(
+                    StationComputer(
+                        station_id=st.id,
+                        machine_code="SRV-BEIRAMAR-01",
+                        machine_name="Servidor Retaguarda Beira Mar",
+                        machine_role="SERVIDOR",
+                        hostname="SRV-BEIRAMAR",
+                        os_info="Windows 10 Pro",
+                        local_ip="192.168.1.10",
+                        nic_speed_mbps=1000,
+                        is_online=True,
+                        cpu_percent=34.0,
+                        ram_total_gb=8.0,
+                        ram_used_gb=5.8,
+                        ram_percent=72.5,
+                        disk_total_gb=240.0,
+                        disk_free_gb=26.4,
+                        disk_free_pct=11.0,
+                        disk_type="SSD",
+                        disk_model="WD Green SSD 240GB",
+                        disk_smart_status="WARNING",
+                        uptime_hours=312.0,
+                        anydesk_id="892 310 554",
+                        anydesk_status="ONLINE",
+                        rustdesk_id="210 994 118",
+                        rustdesk_status="ONLINE",
+                        overall_health="WARNING",
+                    )
                 )
-            )
-            session.add(
-                StationComputer(
-                    station_id=st.id,
-                    machine_code="PDV-BEIRAMAR-CX1",
-                    machine_name="PDV Caixa Pista 01",
-                    machine_role="PDV_CAIXA",
-                    hostname="PDV-BM-01",
-                    os_info="Windows 10 IoT",
-                    local_ip="192.168.1.21",
-                    nic_speed_mbps=100,
-                    is_online=True,
-                    cpu_percent=61.0,
-                    ram_total_gb=4.0,
-                    ram_used_gb=3.6,
-                    ram_percent=90.0,
-                    disk_total_gb=120.0,
-                    disk_free_gb=54.0,
-                    disk_free_pct=45.0,
-                    disk_type="SSD",
-                    disk_model="Kingston SSD 120GB",
-                    disk_smart_status="OK",
-                    uptime_hours=190.0,
-                    overall_health="WARNING",
+                session.add(
+                    StationComputer(
+                        station_id=st.id,
+                        machine_code="PDV-BEIRAMAR-CX1",
+                        machine_name="PDV Caixa Pista 01",
+                        machine_role="PDV_CAIXA",
+                        hostname="PDV-BM-01",
+                        os_info="Windows 10 IoT",
+                        local_ip="192.168.1.21",
+                        nic_speed_mbps=100,
+                        is_online=True,
+                        cpu_percent=61.0,
+                        ram_total_gb=4.0,
+                        ram_used_gb=3.6,
+                        ram_percent=90.0,
+                        disk_total_gb=120.0,
+                        disk_free_gb=54.0,
+                        disk_free_pct=45.0,
+                        disk_type="SSD",
+                        disk_model="Kingston SSD 120GB",
+                        disk_smart_status="OK",
+                        uptime_hours=190.0,
+                        anydesk_id="892 310 991",
+                        anydesk_status="OFFLINE",
+                        rustdesk_id="210 994 772",
+                        rustdesk_status="ONLINE",
+                        overall_health="WARNING",
+                    )
                 )
-            )
-        elif st.code == "POSTO-MESSEJANA-03":
-            session.add(
-                StationComputer(
-                    station_id=st.id,
-                    machine_code="SRV-MESSEJANA-01",
-                    machine_name="Servidor Principal BR-116",
-                    machine_role="SERVIDOR",
-                    hostname="SRV-MESS-01",
-                    os_info="Windows 11 Pro",
-                    local_ip="192.168.1.10",
-                    nic_speed_mbps=1000,
-                    is_online=True,
-                    cpu_percent=22.0,
-                    ram_total_gb=16.0,
-                    ram_used_gb=6.1,
-                    ram_percent=38.1,
-                    disk_total_gb=480.0,
-                    disk_free_gb=298.0,
-                    disk_free_pct=62.0,
-                    disk_type="NVME",
-                    disk_model="Samsung NVMe 480GB",
-                    disk_smart_status="OK",
-                    uptime_hours=120.0,
-                    overall_health="OK",
+            elif st.code == "POSTO-MESSEJANA-03":
+                session.add(
+                    StationComputer(
+                        station_id=st.id,
+                        machine_code="SRV-MESSEJANA-01",
+                        machine_name="Servidor Principal BR-116",
+                        machine_role="SERVIDOR",
+                        hostname="SRV-MESS-01",
+                        os_info="Windows 11 Pro",
+                        local_ip="192.168.1.10",
+                        nic_speed_mbps=1000,
+                        is_online=True,
+                        cpu_percent=22.0,
+                        ram_total_gb=16.0,
+                        ram_used_gb=6.1,
+                        ram_percent=38.1,
+                        disk_total_gb=480.0,
+                        disk_free_gb=298.0,
+                        disk_free_pct=62.0,
+                        disk_type="NVME",
+                        disk_model="Samsung NVMe 480GB",
+                        disk_smart_status="OK",
+                        uptime_hours=120.0,
+                        anydesk_id="741 605 228",
+                        anydesk_status="ONLINE",
+                        rustdesk_id="305 412 889",
+                        rustdesk_status="ONLINE",
+                        overall_health="OK",
+                    )
                 )
-            )
-            session.add(
-                StationComputer(
-                    station_id=st.id,
-                    machine_code="PDV-MESSEJANA-CONV",
-                    machine_name="PDV Loja de Conveniência",
-                    machine_role="CONVENIENCIA",
-                    hostname="PDV-CONV-02",
-                    os_info="Windows 10 Pro",
-                    local_ip="192.168.1.25",
-                    nic_speed_mbps=0,
-                    is_online=False,
-                    cpu_percent=0.0,
-                    ram_total_gb=8.0,
-                    ram_used_gb=0.0,
-                    ram_percent=0.0,
-                    disk_total_gb=240.0,
-                    disk_free_gb=140.0,
-                    disk_free_pct=58.3,
-                    disk_type="SSD",
-                    disk_model="Crucial BX500 240GB",
-                    disk_smart_status="OK",
-                    uptime_hours=0.0,
-                    overall_health="OFFLINE",
+                session.add(
+                    StationComputer(
+                        station_id=st.id,
+                        machine_code="PDV-MESSEJANA-CONV",
+                        machine_name="PDV Loja de Conveniência",
+                        machine_role="CONVENIENCIA",
+                        hostname="PDV-CONV-02",
+                        os_info="Windows 10 Pro",
+                        local_ip="192.168.1.25",
+                        nic_speed_mbps=0,
+                        is_online=False,
+                        cpu_percent=0.0,
+                        ram_total_gb=8.0,
+                        ram_used_gb=0.0,
+                        ram_percent=0.0,
+                        disk_total_gb=240.0,
+                        disk_free_gb=140.0,
+                        disk_free_pct=58.3,
+                        disk_type="SSD",
+                        disk_model="Crucial BX500 240GB",
+                        disk_smart_status="OK",
+                        uptime_hours=0.0,
+                        anydesk_id="741 605 802",
+                        anydesk_status="OFFLINE",
+                        rustdesk_id="305 412 904",
+                        rustdesk_status="OFFLINE",
+                        overall_health="OFFLINE",
+                    )
                 )
-            )
-        else:
-            create_default_station_computer(session, st)
+            else:
+                create_default_station_computer_and_apps(session, st)
+        session.commit()
+
+    # Backfill AnyDesk / RustDesk IDs if upgrading from older DB
+    for idx, pc in enumerate(session.exec(select(StationComputer)).all(), start=1):
+        changed = False
+        if not pc.anydesk_id:
+            pc.anydesk_id = f"{820 + idx * 11} {310 + idx * 7} {400 + idx}"
+            pc.anydesk_status = "ONLINE" if pc.is_online else "OFFLINE"
+            changed = True
+        if not pc.rustdesk_id:
+            pc.rustdesk_id = f"{190 + idx * 9} {520 + idx * 5} {710 + idx}"
+            pc.rustdesk_status = "ONLINE" if pc.is_online else "OFFLINE"
+            changed = True
+        if changed:
+            session.add(pc)
     session.commit()
+
+    # Backfill ISP info on demo stations
+    isp_defaults = {
+        "POSTO-ALDEOTA-01": ("Brisanet Fibra 600Mb", True, "177.37.140.22"),
+        "POSTO-BEIRAMAR-02": ("Vivo Fibra Empresas", False, "189.44.210.88"),
+        "POSTO-MESSEJANA-03": ("Oi Fibra / Nio", False, "200.165.92.14"),
+        "POSTO-MARAPONGA-04": ("Alares Fibra", True, "179.154.33.101"),
+    }
+    for st in all_stations:
+        if st.code in isp_defaults and (not st.public_ip or st.isp_name == "Brisanet Fibra"):
+            isp, bkp, pip = isp_defaults[st.code]
+            st.isp_name = isp
+            st.has_backup_link = bkp
+            st.public_ip = pip
+            session.add(st)
+    session.commit()
+
+    # 2. Seed MonitoredSystemApp (Gerenciador PDV, MetaPista, Global) per station if missing
+    for st in all_stations:
+        if session.exec(select(MonitoredSystemApp).where(MonitoredSystemApp.station_id == st.id)).first():
+            continue
+        pcs = list(session.exec(select(StationComputer).where(StationComputer.station_id == st.id)).all())
+        srv = pcs[0] if pcs else None
+        pdv = pcs[1] if len(pcs) > 1 else srv
+        is_beiramar = st.code == "POSTO-BEIRAMAR-02"
+        is_messejana = st.code == "POSTO-MESSEJANA-03"
+
+        session.add(
+            MonitoredSystemApp(
+                station_id=st.id,
+                computer_id=pdv.id if pdv else None,
+                machine_name=pdv.machine_name if pdv else "PDV Caixa 01",
+                app_code="GERENCIADOR_PDV",
+                app_name="Gerenciador PDV",
+                exe_name="GerenciadorPDV.exe",
+                executable_path="C:\\IMEX\\GerenciadorPDV.exe",
+                version="4.12.0",
+                status="STOPPED" if is_messejana else "RUNNING",
+                pid=None if is_messejana else 4412,
+                memory_mb=0.0 if is_messejana else 164.2,
+                cpu_percent=0.0 if is_messejana else 3.8,
+            )
+        )
+        session.add(
+            MonitoredSystemApp(
+                station_id=st.id,
+                computer_id=srv.id if srv else None,
+                machine_name=srv.machine_name if srv else "Servidor Retaguarda",
+                app_code="METAPISTA",
+                app_name="MetaPista (Automação de Bombas)",
+                exe_name="MetaPista.exe",
+                executable_path="C:\\IMEX\\MetaPista.exe",
+                version="3.8.5",
+                status="FROZEN" if is_beiramar else "RUNNING",
+                pid=3908,
+                memory_mb=192.4 if is_beiramar else 86.0,
+                cpu_percent=49.5 if is_beiramar else 1.9,
+            )
+        )
+        session.add(
+            MonitoredSystemApp(
+                station_id=st.id,
+                computer_id=srv.id if srv else None,
+                machine_name=srv.machine_name if srv else "Servidor Retaguarda",
+                app_code="GLOBAL",
+                app_name="Global (Retaguarda & Sincronismo)",
+                exe_name="Global.exe",
+                executable_path="C:\\IMEX\\Global.exe",
+                version="5.2.1",
+                status="RUNNING",
+                pid=5110,
+                memory_mb=218.0,
+                cpu_percent=2.2,
+            )
+        )
+    session.commit()
+
+    # 3. Seed DigitalCertificate per station if missing
+    today = date.today()
+    cert_specs = {
+        "POSTO-ALDEOTA-01": (84, "A1_PFX", "Soluti / ICP-Brasil", "12.345.678/0001-10"),
+        "POSTO-BEIRAMAR-02": (12, "A1_PFX", "Certisign / ICP-Brasil", "23.456.789/0001-22"),
+        "POSTO-MESSEJANA-03": (24, "A1_PFX", "Serasa Experian", "34.567.890/0001-33"),
+        "POSTO-MARAPONGA-04": (210, "A1_PFX", "Soluti / ICP-Brasil", "45.678.901/0001-44"),
+    }
+    for st in all_stations:
+        if session.exec(select(DigitalCertificate).where(DigitalCertificate.station_id == st.id)).first():
+            continue
+        days_rem, ctype, issuer, cnpj_val = cert_specs.get(
+            st.code, (st.cert_days_remaining or 90, "A1_PFX", "Soluti", st.cnpj or "00.000.000/0001-00")
+        )
+        exp = today + timedelta(days=days_rem)
+        session.add(
+            DigitalCertificate(
+                station_id=st.id,
+                holder_name=st.name,
+                cnpj=st.cnpj or cnpj_val,
+                cert_type=ctype,
+                issuer=issuer,
+                applied_to="Emissor NFC-e / SEFAZ-CE & IMEX WEB",
+                expiration_date=exp,
+                days_remaining=days_rem,
+                status=compute_cert_status(days_rem),
+                notes="Monitorado automaticamente pelo Edge Agent" if ctype == "A1_PFX" else "Token físico no caixa",
+            )
+        )
+    session.commit()
+
+    # 4. Seed InternetOutage history if empty
+    if not session.exec(select(InternetOutage)).first():
+        now = utcnow()
+        for st in all_stations:
+            if st.code == "POSTO-BEIRAMAR-02":
+                session.add(
+                    InternetOutage(
+                        station_id=st.id,
+                        isp_name=st.isp_name,
+                        used_backup_link=False,
+                        started_at=now - timedelta(days=2, hours=4),
+                        ended_at=now - timedelta(days=2, hours=3, minutes=18),
+                        duration_minutes=42.0,
+                        status="RESOLVED",
+                        contingency_nfce_count=19,
+                        notes="Rompimento externo na Av. Abolição; PDV operou em contingência e subiu 19 NFC-e no retorno.",
+                    )
+                )
+            elif st.code == "POSTO-MESSEJANA-03":
+                session.add(
+                    InternetOutage(
+                        station_id=st.id,
+                        isp_name=st.isp_name,
+                        used_backup_link=False,
+                        started_at=now - timedelta(days=5, hours=2),
+                        ended_at=now - timedelta(days=5, hours=1, minutes=5),
+                        duration_minutes=55.0,
+                        status="RESOLVED",
+                        contingency_nfce_count=27,
+                        notes="Oscilação de fibra na BR-116; recomendação de instalar chip 4G de failover.",
+                    )
+                )
+            elif st.code == "POSTO-ALDEOTA-01":
+                session.add(
+                    InternetOutage(
+                        station_id=st.id,
+                        isp_name=st.isp_name,
+                        used_backup_link=True,
+                        started_at=now - timedelta(days=9, hours=6),
+                        ended_at=now - timedelta(days=9, hours=5, minutes=46),
+                        duration_minutes=14.0,
+                        status="RESOLVED",
+                        contingency_nfce_count=0,
+                        notes="Failover automático 4G assumiu sem gerar contingência no caixa.",
+                    )
+                )
+        session.commit()
 
 
 def seed_initial_data(session: Session) -> None:
-    """Populate LLM provider presets, RAG Knowledge Base articles, demo stations, and PCs on first run."""
+    """Populate LLM presets, RAG KB, demo stations, PCs, Apps, Certificates, and Internet Outages."""
     _seed_knowledge_articles(session)
 
     existing_llm = session.exec(select(LLMProviderConfig)).first()
@@ -395,7 +671,7 @@ def seed_initial_data(session: Session) -> None:
 
     existing_station = session.exec(select(Station)).first()
     if existing_station:
-        _seed_demo_computers_if_empty(session)
+        _seed_extended_modules_if_empty(session)
         return
 
     stations = [
@@ -411,6 +687,9 @@ def seed_initial_data(session: Session) -> None:
             has_local_it=True,
             manager_name="Carlos Eduardo",
             manager_phone="(85) 99911-2233",
+            isp_name="Brisanet Fibra 600Mb",
+            has_backup_link=True,
+            public_ip="177.37.140.22",
             api_key="qos-demo-aldeota-key",
             overall_status="ONLINE",
             pista_status="OK",
@@ -432,6 +711,9 @@ def seed_initial_data(session: Session) -> None:
             has_local_it=False,
             manager_name="Fernanda Lima",
             manager_phone="(85) 99822-4455",
+            isp_name="Vivo Fibra Empresas",
+            has_backup_link=False,
+            public_ip="189.44.210.88",
             api_key="qos-demo-beiramar-key",
             overall_status="DEGRADED",
             pista_status="OK",
@@ -453,12 +735,15 @@ def seed_initial_data(session: Session) -> None:
             has_local_it=False,
             manager_name="Roberto Alves",
             manager_phone="(85) 99733-6677",
+            isp_name="Oi Fibra / Nio",
+            has_backup_link=False,
+            public_ip="200.165.92.14",
             api_key="qos-demo-messejana-key",
             overall_status="CRITICAL",
             pista_status="CRITICAL",
             rede_status="OK",
             nuvem_status="OK",
-            cert_days_remaining=140,
+            cert_days_remaining=24,
             disk_free_pct=62.0,
             last_heartbeat=utcnow(),
         ),
@@ -474,6 +759,9 @@ def seed_initial_data(session: Session) -> None:
             has_local_it=True,
             manager_name="Juliana Rocha",
             manager_phone="(85) 99644-8899",
+            isp_name="Alares Fibra",
+            has_backup_link=True,
+            public_ip="179.154.33.101",
             api_key="qos-demo-maraponga-key",
             overall_status="ONLINE",
             pista_status="OK",
@@ -561,4 +849,4 @@ def seed_initial_data(session: Session) -> None:
     )
     session.add(inc2)
     session.commit()
-    _seed_demo_computers_if_empty(session)
+    _seed_extended_modules_if_empty(session)

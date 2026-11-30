@@ -3,8 +3,10 @@ import pytest
 from agent.collectors.log_sanitizer import sanitize_log_text
 from agent.config import load_edge_config
 from agent.mcp_server import (
+    check_system_applications,
     configure_mcp_runtime,
     restart_allowed_service,
+    restart_system_application,
     run_three_layer_diagnostics,
 )
 
@@ -57,3 +59,16 @@ def test_edge_log_sanitizer():
     masked = sanitize_log_text("CPF=012.345.678-99 api_key=minhachavesecreta")
     assert "012.345.678-99" not in masked
     assert "minhachavesecreta" not in masked
+
+
+def test_monitored_apps_and_remote_access_mcp():
+    cfg = load_edge_config()
+    configure_mcp_runtime(cfg, simulate=True)
+    bundle = check_system_applications()
+    codes = {a["app_code"] for a in bundle["apps"]}
+    assert {"GERENCIADOR_PDV", "METAPISTA", "GLOBAL"}.issubset(codes)
+    assert bundle["remote_access"]["anydesk_status"] == "ONLINE"
+
+    res = restart_system_application("METAPISTA", approval_token="valid-token-99999")
+    assert "MetaPista" in res
+
