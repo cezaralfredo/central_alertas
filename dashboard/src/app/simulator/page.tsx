@@ -48,6 +48,27 @@ const SCENARIOS = [
     expectedScope: "SEU ESCOPO (Remoto + Aprovação de Reinício SiTefService)",
     desc: "Pinpad preso em 'Aguarde'; sanitizador oculta número de cartão presente no log antes de acionar a IA.",
   },
+  {
+    id: "pc_ssd_smart_critical",
+    title: "7. HD/SSD com Saúde Física SMART Crítica + Pouco Espaço",
+    layer: "Camada 2 (Hardware do PC / Servidor)",
+    expectedScope: "TI DO POSTO (Presencial — Backup Imediato e Troca Preventiva de SSD)",
+    desc: "Get-PhysicalDisk reporta SSD 'Unhealthy' (SMART Critical) com apenas 6,5% de espaço livre antes de corromper o sistema.",
+  },
+  {
+    id: "pc_high_ram",
+    title: "8. Saturação de Memória RAM (95%) no Computador PDV",
+    layer: "Camada 2 (Hardware / Sistema Operacional)",
+    expectedScope: "TI DO POSTO (Otimização / Reinício Programado / Upgrade RAM)",
+    desc: "Máquina ligada há mais de 15 dias atinge 95% de memória RAM ocupada, causando congelamento de tela no caixa.",
+  },
+  {
+    id: "pc_network_offline",
+    title: "9. Computador / PDV Ficou OFFLINE (Rede OFF)",
+    layer: "Camada 2 (Rede Local / Energia da Estação)",
+    expectedScope: "TI DO POSTO (Presencial — Cabo RJ45, Switch ou PC Desligado)",
+    desc: "Estação de trabalho para de enviar heartbeat e muda automaticamente para REDE OFF no painel /pcs.",
+  },
 ];
 
 export default function SimulatorPage() {

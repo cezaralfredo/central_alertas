@@ -21,6 +21,10 @@ class MonitoredServiceTarget(BaseModel):
 class EdgeAgentConfig(BaseModel):
     station_code: str = "POSTO-ALDEOTA-01"
     station_name: str = "Posto Aldeota Matriz"
+    machine_code: str = "SRV-ALDEOTA-01"
+    machine_name: str = "Servidor Retaguarda Principal"
+    machine_role: str = "SERVIDOR"  # SERVIDOR | PDV_CAIXA | CONVENIENCIA | ESCRITORIO
+    disk_mount: str = "C:\\"
     central_url: str = "http://localhost:8000"
     api_key: str = "qos-demo-aldeota-key"
     interval_seconds: int = 30

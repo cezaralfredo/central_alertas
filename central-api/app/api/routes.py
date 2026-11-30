@@ -22,15 +22,27 @@ from app.models import (
     MonitoredAsset,
     SimulateIncidentRequest,
     Station,
+    StationComputer,
+    StationComputerCreateUpdate,
     StationCreateUpdate,
     utcnow,
 )
 from app.services.rag_knowledge import answer_field_question, search_knowledge_articles
-from app.services.seed import create_standard_station_assets
+from app.services.seed import create_default_station_computer, create_standard_station_assets
 from app.services.telegram_bot import telegram_service
 
 
 router = APIRouter(prefix="/api/v1")
+
+
+def compute_pc_overall_health(pc: StationComputer) -> str:
+    if not pc.is_online:
+        return "OFFLINE"
+    if pc.disk_smart_status == "CRITICAL" or pc.disk_free_pct <= 8.0 or pc.ram_percent >= 94.0:
+        return "CRITICAL"
+    if pc.disk_smart_status == "WARNING" or pc.disk_free_pct <= 15.0 or pc.ram_percent >= 85.0:
+        return "WARNING"
+    return "OK"
 
 
 def _compute_layer_status(assets: List[MonitoredAsset], layer: str) -> str:
@@ -44,8 +56,16 @@ def _compute_layer_status(assets: List[MonitoredAsset], layer: str) -> str:
 
 def _recompute_station_statuses(station: Station, session: Session) -> None:
     assets = list(session.exec(select(MonitoredAsset).where(MonitoredAsset.station_id == station.id)).all())
+    pcs = list(session.exec(select(StationComputer).where(StationComputer.station_id == station.id)).all())
+
     station.pista_status = _compute_layer_status(assets, "PISTA")
-    station.rede_status = _compute_layer_status(assets, "REDE_LOCAL")
+    rede = _compute_layer_status(assets, "REDE_LOCAL")
+    if any(p.overall_health in ("CRITICAL", "OFFLINE") for p in pcs):
+        rede = "CRITICAL"
+    elif rede == "OK" and any(p.overall_health == "WARNING" for p in pcs):
+        rede = "WARNING"
+    station.rede_status = rede
+
     station.nuvem_status = _compute_layer_status(assets, "NUVEM_FISCAL")
     if station.cert_days_remaining <= 0:
         station.nuvem_status = "CRITICAL"
@@ -122,6 +142,7 @@ async def _create_incident_and_notify(
 @router.get("/overview")
 def get_noc_overview(session: Session = Depends(get_session)) -> Dict[str, Any]:
     stations = session.exec(select(Station)).all()
+    pcs = session.exec(select(StationComputer)).all()
     open_incidents = session.exec(
         select(Incident).where(col(Incident.status).in_(["OPEN", "AWAITING_APPROVAL", "APPROVED_QUEUED", "ESCALATED"]))
     ).all()
@@ -142,6 +163,9 @@ def get_noc_overview(session: Session = Depends(get_session)) -> Dict[str, Any]:
             "third_party_incidents": sum(1 for i in open_incidents if i.responsible_party != "REPRESENTANTE"),
             "pending_approvals": len(pending_approvals),
             "expiring_certificates": len(expiring_certs),
+            "total_pcs": len(pcs),
+            "pcs_online": sum(1 for p in pcs if p.is_online),
+            "pcs_alert": sum(1 for p in pcs if p.overall_health != "OK"),
         },
         "active_llm": {
             "name": primary_llm.name if primary_llm else "Motor Determinístico Local",
@@ -152,6 +176,118 @@ def get_noc_overview(session: Session = Depends(get_session)) -> Dict[str, Any]:
         "telegram_configured": telegram_service.is_configured,
         "stations": stations,
     }
+
+
+# --- Monitoramento de Computadores / PCs (HD/SSD SMART, Memória RAM, Rede ON/OFF) ---
+
+@router.get("/computers")
+def list_all_computers(
+    station_id: Optional[int] = Query(default=None),
+    session: Session = Depends(get_session),
+) -> Dict[str, Any]:
+    stmt = select(StationComputer).order_by(col(StationComputer.station_id), col(StationComputer.id))
+    if station_id:
+        stmt = stmt.where(StationComputer.station_id == station_id)
+    pcs = list(session.exec(stmt).all())
+    stations_map = {s.id: s for s in session.exec(select(Station)).all()}
+
+    enriched = []
+    for pc in pcs:
+        st = stations_map.get(pc.station_id)
+        enriched.append(
+            {
+                "computer": pc,
+                "station_name": st.name if st else f"Posto #{pc.station_id}",
+                "station_code": st.code if st else "",
+                "neighborhood": st.neighborhood if st else "",
+                "has_local_it": st.has_local_it if st else False,
+            }
+        )
+
+    return {
+        "summary": {
+            "total_pcs": len(pcs),
+            "online_pcs": sum(1 for p in pcs if p.is_online),
+            "offline_pcs": sum(1 for p in pcs if not p.is_online),
+            "disk_alerts": sum(1 for p in pcs if p.disk_smart_status != "OK" or p.disk_free_pct <= 15.0),
+            "ram_alerts": sum(1 for p in pcs if p.ram_percent >= 85.0),
+        },
+        "items": enriched,
+    }
+
+
+@router.post("/stations/{station_id}/computers")
+def add_station_computer(
+    station_id: int,
+    body: StationComputerCreateUpdate,
+    session: Session = Depends(get_session),
+) -> StationComputer:
+    station = session.get(Station, station_id)
+    if not station:
+        raise HTTPException(status_code=404, detail="Posto não encontrado")
+
+    code = body.machine_code.strip().upper().replace(" ", "-")
+    pc = StationComputer(
+        station_id=station_id,
+        machine_code=code,
+        machine_name=body.machine_name.strip(),
+        machine_role=body.machine_role.strip().upper(),
+        hostname=code,
+        os_info=body.os_info.strip() or "Windows 11 Pro",
+        local_ip=body.local_ip.strip() or "192.168.1.20",
+        nic_speed_mbps=1000,
+        is_online=True,
+        cpu_percent=12.0,
+        ram_total_gb=body.ram_total_gb,
+        ram_used_gb=round(body.ram_total_gb * 0.38, 1),
+        ram_percent=38.0,
+        disk_total_gb=body.disk_total_gb,
+        disk_free_gb=round(body.disk_total_gb * 0.72, 1),
+        disk_free_pct=72.0,
+        disk_type=body.disk_type.strip().upper() or "SSD",
+        disk_model=body.disk_model.strip() or "SSD Principal",
+        disk_smart_status="OK",
+        overall_health="OK",
+    )
+    session.add(pc)
+    session.commit()
+    session.refresh(pc)
+    return pc
+
+
+@router.delete("/computers/{pc_id}")
+def delete_station_computer(pc_id: int, session: Session = Depends(get_session)) -> Dict[str, Any]:
+    pc = session.get(StationComputer, pc_id)
+    if not pc:
+        raise HTTPException(status_code=404, detail="Computador não encontrado")
+    st_id = pc.station_id
+    session.delete(pc)
+    session.commit()
+    station = session.get(Station, st_id)
+    if station:
+        _recompute_station_statuses(station, session)
+        session.commit()
+    return {"deleted": True, "pc_id": pc_id}
+
+
+@router.post("/computers/{pc_id}/toggle-online")
+def toggle_computer_online_state(pc_id: int, session: Session = Depends(get_session)) -> StationComputer:
+    pc = session.get(StationComputer, pc_id)
+    if not pc:
+        raise HTTPException(status_code=404, detail="Computador não encontrado")
+    pc.is_online = not pc.is_online
+    pc.nic_speed_mbps = 1000 if pc.is_online else 0
+    pc.overall_health = compute_pc_overall_health(pc)
+    pc.updated_at = utcnow()
+    if pc.is_online:
+        pc.last_seen = utcnow()
+    session.add(pc)
+    station = session.get(Station, pc.station_id)
+    if station:
+        _recompute_station_statuses(station, session)
+    session.commit()
+    session.refresh(pc)
+    return pc
 
 
 # --- Clientes / Postos (CRUD + Ativos + Gerador de config.yaml) ---
@@ -198,6 +334,7 @@ def create_station(body: StationCreateUpdate, session: Session = Depends(get_ses
             atg_target=body.atg_target.strip() or "192.168.1.55:10001",
             ap_target=body.ap_target.strip() or "192.168.1.60:80",
         )
+        create_default_station_computer(session=session, station=new_station)
         session.refresh(new_station)
 
     return new_station
@@ -249,6 +386,8 @@ def delete_station(station_id: int, session: Session = Depends(get_session)) -> 
         session.delete(inc)
     for asset in session.exec(select(MonitoredAsset).where(MonitoredAsset.station_id == station_id)).all():
         session.delete(asset)
+    for pc in session.exec(select(StationComputer).where(StationComputer.station_id == station_id)).all():
+        session.delete(pc)
 
     session.delete(station)
     session.commit()
@@ -273,6 +412,7 @@ def get_station_detail(station_id: int, session: Session = Depends(get_session))
     if not station:
         raise HTTPException(status_code=404, detail="Posto não encontrado")
     assets = session.exec(select(MonitoredAsset).where(MonitoredAsset.station_id == station_id)).all()
+    computers = session.exec(select(StationComputer).where(StationComputer.station_id == station_id)).all()
     incidents = session.exec(
         select(Incident)
         .where(Incident.station_id == station_id)
@@ -285,6 +425,7 @@ def get_station_detail(station_id: int, session: Session = Depends(get_session))
     ).all()
     return {
         "station": station,
+        "computers": computers,
         "assets": assets,
         "incidents": incidents,
         "approvals": approvals,
@@ -296,6 +437,9 @@ def generate_station_edge_config(
     station_id: int,
     request: Request,
     central_url: Optional[str] = Query(default=None),
+    machine_code: Optional[str] = Query(default=None),
+    machine_name: Optional[str] = Query(default=None),
+    machine_role: Optional[str] = Query(default=None),
     session: Session = Depends(get_session),
 ) -> Dict[str, str]:
     station = session.get(Station, station_id)
@@ -304,6 +448,9 @@ def generate_station_edge_config(
 
     assets = list(session.exec(select(MonitoredAsset).where(MonitoredAsset.station_id == station_id)).all())
     resolved_central = (central_url or "").strip() or "https://alerta.anauedesign.com.br"
+    m_code = (machine_code or "").strip() or f"SRV-{station.code[:12]}"
+    m_name = (machine_name or "").strip() or "Servidor Retaguarda Principal"
+    m_role = (machine_role or "").strip() or "SERVIDOR"
 
     def _split_host_port(target: str, default_port: int) -> tuple[str, int]:
         if ":" in target:
@@ -355,9 +502,13 @@ def generate_station_edge_config(
 
     yaml_text = "\n".join(
         [
-            f'# Configuração gerada automaticamente para {station.name} ({station.city}-{station.state})',
+            f"# Configuração gerada automaticamente para {station.name} ({station.city}-{station.state})",
             f'station_code: "{station.code}"',
             f'station_name: "{station.name}"',
+            f'machine_code: "{m_code}"',
+            f'machine_name: "{m_name}"',
+            f'machine_role: "{m_role}"',
+            'disk_mount: "C:\\\\"',
             f'central_url: "{resolved_central}"',
             f'api_key: "{station.api_key}"',
             "interval_seconds: 30",
@@ -385,7 +536,7 @@ def generate_station_edge_config(
 
     return {
         "station_code": station.code,
-        "filename": f"config-{station.code.lower()}.yaml",
+        "filename": f"config-{m_code.lower()}.yaml",
         "yaml": yaml_text,
     }
 
@@ -636,6 +787,80 @@ async def ingest_edge_heartbeat(
     station.disk_free_pct = payload.disk_free_pct
     station.contingency_pending_nfce = payload.contingency_pending_nfce
 
+    pc_alert_hint = ""
+    if payload.pc_telemetry and station.id is not None:
+        pct = payload.pc_telemetry
+        existing_pc = session.exec(
+            select(StationComputer).where(
+                StationComputer.station_id == station.id,
+                StationComputer.machine_code == pct.machine_code,
+            )
+        ).first()
+        prev_health = existing_pc.overall_health if existing_pc else "OK"
+
+        if existing_pc:
+            existing_pc.machine_name = pct.machine_name
+            existing_pc.machine_role = pct.machine_role
+            existing_pc.hostname = pct.hostname
+            existing_pc.os_info = pct.os_info
+            existing_pc.local_ip = pct.local_ip
+            existing_pc.is_online = pct.is_online
+            existing_pc.nic_speed_mbps = pct.nic_speed_mbps
+            existing_pc.cpu_percent = pct.cpu_percent
+            existing_pc.ram_total_gb = pct.ram_total_gb
+            existing_pc.ram_used_gb = pct.ram_used_gb
+            existing_pc.ram_percent = pct.ram_percent
+            existing_pc.disk_total_gb = pct.disk_total_gb
+            existing_pc.disk_free_gb = pct.disk_free_gb
+            existing_pc.disk_free_pct = pct.disk_free_pct
+            existing_pc.disk_type = pct.disk_type
+            existing_pc.disk_model = pct.disk_model
+            existing_pc.disk_smart_status = pct.disk_smart_status
+            existing_pc.uptime_hours = pct.uptime_hours
+            existing_pc.last_seen = now
+            existing_pc.updated_at = now
+            existing_pc.overall_health = compute_pc_overall_health(existing_pc)
+            session.add(existing_pc)
+            current_pc = existing_pc
+        else:
+            current_pc = StationComputer(
+                station_id=station.id,
+                machine_code=pct.machine_code,
+                machine_name=pct.machine_name,
+                machine_role=pct.machine_role,
+                hostname=pct.hostname,
+                os_info=pct.os_info,
+                local_ip=pct.local_ip,
+                is_online=pct.is_online,
+                nic_speed_mbps=pct.nic_speed_mbps,
+                cpu_percent=pct.cpu_percent,
+                ram_total_gb=pct.ram_total_gb,
+                ram_used_gb=pct.ram_used_gb,
+                ram_percent=pct.ram_percent,
+                disk_total_gb=pct.disk_total_gb,
+                disk_free_gb=pct.disk_free_gb,
+                disk_free_pct=pct.disk_free_pct,
+                disk_type=pct.disk_type,
+                disk_model=pct.disk_model,
+                disk_smart_status=pct.disk_smart_status,
+                uptime_hours=pct.uptime_hours,
+                last_seen=now,
+                updated_at=now,
+            )
+            current_pc.overall_health = compute_pc_overall_health(current_pc)
+            session.add(current_pc)
+
+        if prev_health == "OK" and current_pc.overall_health in ("WARNING", "CRITICAL", "OFFLINE"):
+            if not current_pc.is_online:
+                pc_alert_hint = f"PC Offline: {current_pc.machine_name} ({current_pc.local_ip}) estação sem rede"
+            elif current_pc.disk_smart_status != "OK" or current_pc.disk_free_pct <= 15.0:
+                pc_alert_hint = (
+                    f"Alerta HD/SSD SMART={current_pc.disk_smart_status} espaço livre={current_pc.disk_free_pct}% "
+                    f"em {current_pc.machine_name}"
+                )
+            elif current_pc.ram_percent >= 85.0:
+                pc_alert_hint = f"Memória RAM saturada ({current_pc.ram_percent}%) em {current_pc.machine_name}"
+
     existing_assets = {
         a.target: a
         for a in session.exec(select(MonitoredAsset).where(MonitoredAsset.station_id == station.id)).all()
@@ -678,11 +903,11 @@ async def ingest_edge_heartbeat(
     session.commit()
 
     created_incident = None
-    if newly_failing or payload.cert_days_remaining <= 15:
+    if newly_failing or pc_alert_hint or payload.cert_days_remaining <= 15:
         symptom = (
             f"Falha detectada pelo Edge Agent em: {', '.join(a.name for a in newly_failing)}"
             if newly_failing
-            else f"Certificado Digital A1 com {payload.cert_days_remaining} dias restantes"
+            else (pc_alert_hint or f"Certificado Digital A1 com {payload.cert_days_remaining} dias restantes")
         )
         diagnosis = await analyze_station_anomaly(
             station=station,
@@ -942,34 +1167,52 @@ def get_sla_portfolio_report(session: Session = Depends(get_session)) -> Dict[st
 SCENARIO_DEFINITIONS: Dict[str, Dict[str, Any]] = {
     "integrador_stopped": {
         "symptom": "Frentistas abastecem normalmente na pista, mas vendas não caem no PDV do caixa.",
-        "log": "2026-11-28 10:12:04 [ERROR] ImexIntegradorPista: Servico encerrado inesperadamente ao ler DLL CBC. CPF operador=123.456.789-00 token=segredo123",
+        "log": "2026-11-30 10:12:04 [ERROR] ImexIntegradorPista: Servico encerrado inesperadamente ao ler DLL CBC. CPF operador=123.456.789-00 token=segredo123",
         "mutate": ("SERVICO_WINDOWS", "ImexIntegradorPista", "CRITICAL", "Serviço parado (Stopped)"),
     },
     "concentrador_offline": {
         "symptom": "Todos os bicos sumiram do monitor de pista; caixa sem comunicação com a ilha.",
-        "log": "2026-11-28 10:15:11 [CRITICAL] Socket timeout ao conectar em 192.168.1.50:1771 (Concentrador Horustech).",
+        "log": "2026-11-30 10:15:11 [CRITICAL] Socket timeout ao conectar em 192.168.1.50:1771 (Concentrador Horustech).",
         "mutate": ("CONCENTRADOR", "192.168.1.50:1771", "CRITICAL", "Host unreachable / Timeout TCP"),
     },
     "sefaz_rejection": {
         "symptom": "Caixa não consegue emitir NFC-e de Gasolina Aditivada (Rejeição SEFAZ-CE).",
-        "log": "2026-11-28 10:18:22 [SEFAZ-CE] Rejeição 778 / CST ICMS Monofásico incompatível com NCM 27101259 CFOP 5656. Chave=23261112345678000199650010000123451000123456 CPF=987.654.321-11",
+        "log": "2026-11-30 10:18:22 [SEFAZ-CE] Rejeição 778 / CST ICMS Monofásico incompatível com NCM 27101259 CFOP 5656. Chave=23261112345678000199650010000123451000123456 CPF=987.654.321-11",
         "mutate": None,
     },
     "cert_expiring": {
         "symptom": "Alerta preventivo automático: Certificado Digital A1 próximo do vencimento.",
-        "log": "2026-11-28 08:00:00 [CERT-CHECK] Certificado A1 CNPJ Posto expira em 5 dias.",
+        "log": "2026-11-30 08:00:00 [CERT-CHECK] Certificado A1 CNPJ Posto expira em 5 dias.",
         "cert_days": 5,
         "mutate": None,
     },
     "wifi_pista_down": {
         "symptom": "Smart POS na ilha 01 e 02 não carregam os abastecimentos; caixa fixo funciona normal.",
-        "log": "2026-11-28 10:21:00 [NET] Access Point 192.168.1.60 sem resposta ICMP/TCP.",
+        "log": "2026-11-30 10:21:00 [NET] Access Point 192.168.1.60 sem resposta ICMP/TCP.",
         "mutate": ("ACCESS_POINT", "192.168.1.60:80", "CRITICAL", "Sem resposta na LAN / PoE offline"),
     },
     "sitef_stuck": {
         "symptom": "Pinpad travado em 'Aguarde' no caixa ao passar cartão de débito/crédito.",
-        "log": "2026-11-28 10:25:33 [TEF] SiTefService não responde na porta local. Cartao=4532 1111 2222 3333",
+        "log": "2026-11-30 10:25:33 [TEF] SiTefService não responde na porta local. Cartao=4532 1111 2222 3333",
         "mutate": ("SERVICO_WINDOWS", "SiTefService", "CRITICAL", "Serviço travado / Não responde"),
+    },
+    "pc_ssd_smart_critical": {
+        "symptom": "SSD do computador principal com Saúde SMART Crítica e apenas 6.5% de espaço livre.",
+        "log": "2026-11-30 16:40:10 [PC-HEALTH] Get-PhysicalDisk HealthStatus=Unhealthy (SMART Critical) | Espaço livre C:=6.5% (15.6 GB de 240 GB).",
+        "pc_mutate": {"disk_smart_status": "CRITICAL", "disk_free_pct": 6.5, "disk_free_gb": 15.6},
+        "mutate": None,
+    },
+    "pc_high_ram": {
+        "symptom": "Computador do PDV congelando telas com 95% de Memória RAM ocupada.",
+        "log": "2026-11-30 16:45:02 [PC-HEALTH] Memória RAM saturada: 7.6 GB / 8.0 GB (95.0%) — Uptime=410h sem reiniciar.",
+        "pc_mutate": {"ram_percent": 95.0, "ram_used_gb": 7.6},
+        "mutate": None,
+    },
+    "pc_network_offline": {
+        "symptom": "Computador PDV parou de responder (Rede OFF / Sem Heartbeat).",
+        "log": "2026-11-30 16:48:55 [PC-NET] Estação sem rede / PC Offline: perda de link Ethernet e timeout de heartbeat.",
+        "pc_mutate": {"is_online": False, "nic_speed_mbps": 0},
+        "mutate": None,
     },
 }
 
@@ -997,6 +1240,18 @@ async def simulate_station_incident(
                 a.updated_at = utcnow()
                 session.add(a)
                 break
+
+    pc_mutate = scenario.get("pc_mutate")
+    if pc_mutate:
+        pc = session.exec(select(StationComputer).where(StationComputer.station_id == station.id)).first()
+        if pc:
+            for k, v in pc_mutate.items():
+                setattr(pc, k, v)
+            pc.overall_health = compute_pc_overall_health(pc)
+            pc.updated_at = utcnow()
+            session.add(pc)
+            if "disk_free_pct" in pc_mutate:
+                station.disk_free_pct = pc_mutate["disk_free_pct"]
 
     if "cert_days" in scenario:
         station.cert_days_remaining = scenario["cert_days"]

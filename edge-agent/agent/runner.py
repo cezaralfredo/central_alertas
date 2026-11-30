@@ -16,14 +16,36 @@ from agent.mcp_server import (
 async def send_heartbeat_and_process_commands(config: EdgeAgentConfig, simulate: bool = True) -> Dict[str, Any]:
     configure_mcp_runtime(config, simulate=simulate)
     diag = run_three_layer_diagnostics()
+    health = diag["health"]
     sefaz_log = read_sanitized_log_tail(config.log_files.get("sefaz", ""), simulate=simulate)
 
     payload = {
         "station_code": config.station_code,
         "api_key": config.api_key,
-        "cert_days_remaining": diag["health"]["cert_days_remaining"],
-        "disk_free_pct": diag["health"]["disk_free_pct"],
+        "cert_days_remaining": health["cert_days_remaining"],
+        "disk_free_pct": health["disk_free_pct"],
         "contingency_pending_nfce": 0,
+        "pc_telemetry": {
+            "machine_code": config.machine_code,
+            "machine_name": config.machine_name,
+            "machine_role": config.machine_role,
+            "hostname": health["hostname"],
+            "os_info": health["os_info"],
+            "local_ip": health["local_ip"],
+            "is_online": health["network_online"],
+            "nic_speed_mbps": health["nic_speed_mbps"],
+            "cpu_percent": health["cpu_percent"],
+            "ram_total_gb": health["ram_total_gb"],
+            "ram_used_gb": health["ram_used_gb"],
+            "ram_percent": health["ram_percent"],
+            "disk_total_gb": health["disk_total_gb"],
+            "disk_free_gb": health["disk_free_gb"],
+            "disk_free_pct": health["disk_free_pct"],
+            "disk_type": health["disk_type"],
+            "disk_model": health["disk_model"],
+            "disk_smart_status": health["disk_smart_status"],
+            "uptime_hours": health["uptime_hours"],
+        },
         "assets": diag["assets"],
         "log_excerpt": sefaz_log,
     }
@@ -68,7 +90,9 @@ async def send_heartbeat_and_process_commands(config: EdgeAgentConfig, simulate:
 
 async def main_loop(config_path: str, simulate: bool, once: bool) -> None:
     config = load_edge_config(config_path)
-    print(f"[QOS Tec Edge Agent] Posto={config.station_code} | Simulate={simulate} | Central={config.central_url}")
+    print(
+        f"[QOS Tec Edge Agent] Posto={config.station_code} | PC={config.machine_code} ({config.machine_role}) | Simulate={simulate}"
+    )
     while True:
         try:
             result = await send_heartbeat_and_process_commands(config, simulate=simulate)

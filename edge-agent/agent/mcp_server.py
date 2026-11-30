@@ -56,12 +56,17 @@ def check_windows_services(simulated_stopped: Optional[List[str]] = None) -> Lis
 
 @mcp.tool()
 def check_system_health() -> Dict[str, Any]:
-    """Retorna saúde do servidor local (CPU, RAM, % livre de disco e dias restantes do Certificado Digital A1)."""
-    return collect_host_health(
+    """Retorna saúde completa do PC (HD/SSD SMART e GB livre, Memória RAM, CPU, Rede ON/OFF, IP local e Certificado A1)."""
+    health = collect_host_health(
         pfx_path=_ctx.config.certificate_pfx_path,
+        disk_mount=_ctx.config.disk_mount,
         simulate=_ctx.simulate,
         simulated_cert_days=_ctx.config.simulated_cert_days_remaining,
     )
+    health["machine_code"] = _ctx.config.machine_code
+    health["machine_name"] = _ctx.config.machine_name
+    health["machine_role"] = _ctx.config.machine_role
+    return health
 
 
 @mcp.tool()
@@ -76,7 +81,7 @@ def run_three_layer_diagnostics(
     simulated_failures: Optional[List[str]] = None,
     simulated_stopped_services: Optional[List[str]] = None,
 ) -> Dict[str, Any]:
-    """Executa a Regra dos 3 Testes completa (Pista -> Rede Local -> Nuvem/SEFAZ-CE) e consolida o diagnóstico."""
+    """Executa a Regra dos 3 Testes completa (Pista -> Rede Local -> Nuvem/SEFAZ-CE) e consolida o diagnóstico + hardware do PC."""
     forecourt = check_forecourt_connectivity(simulated_failures=simulated_failures)
     services = check_windows_services(simulated_stopped=simulated_stopped_services)
     cloud = [

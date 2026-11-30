@@ -3,11 +3,12 @@
 import { useEffect, useState } from "react";
 import { useParams } from "next/navigation";
 import Link from "next/link";
-import { ArrowLeft, Download, Plus, Server, Shield, Trash2 } from "lucide-react";
-import { apiFetch, Incident, MonitoredAsset, Station } from "@/lib/api";
+import { ArrowLeft, Download, HardDrive, Monitor, Plus, Server, Shield, Trash2, Wifi, WifiOff } from "lucide-react";
+import { apiFetch, Incident, MonitoredAsset, Station, StationComputer } from "@/lib/api";
 
 interface StationDetailResponse {
   station: Station;
+  computers: StationComputer[];
   assets: MonitoredAsset[];
   incidents: Incident[];
 }
@@ -80,7 +81,7 @@ export default function StationDetailPage() {
     return <div className="text-slate-400 text-sm py-10">Carregando inventário das 3 camadas do posto...</div>;
   }
 
-  const { station, assets, incidents } = data;
+  const { station, computers = [], assets, incidents } = data;
   const layers = [
     { key: "PISTA", title: "Camada 1 — Pista / Campo (Concentrador, Bombas e ATG)" },
     { key: "REDE_LOCAL", title: "Camada 2 — Rede Local, Serviços Windows, TEF & Wi-Fi Pista" },
@@ -178,6 +179,48 @@ export default function StationDetailPage() {
           </div>
         </form>
       )}
+
+      {/* Station Computers (PCs / PDVs) */}
+      <div className="rounded-xl border border-slate-800 bg-slate-900/60 p-5">
+        <div className="flex items-center justify-between mb-3">
+          <h2 className="font-semibold text-sm text-slate-200 flex items-center gap-2">
+            <Monitor className="h-4 w-4 text-emerald-400" /> Computadores &amp; Caixas PDV Monitorados ({computers.length})
+          </h2>
+          <Link href="/pcs" className="text-xs text-emerald-400 hover:underline">
+            Gerenciar todos os PCs →
+          </Link>
+        </div>
+        <div className="grid grid-cols-1 md:grid-cols-2 gap-3 text-xs">
+          {computers.map((pc) => (
+            <div key={pc.id} className="rounded-lg border border-slate-800 bg-slate-950/70 p-3.5 space-y-1.5">
+              <div className="flex items-center justify-between">
+                <span className="font-bold text-white">{pc.machine_name}</span>
+                <span
+                  className={`px-2 py-0.5 rounded-full text-[10px] font-bold flex items-center gap-1 ${
+                    pc.is_online ? "bg-emerald-500/15 text-emerald-300" : "bg-rose-500/20 text-rose-300"
+                  }`}
+                >
+                  {pc.is_online ? <Wifi className="h-3 w-3" /> : <WifiOff className="h-3 w-3" />}
+                  {pc.is_online ? "REDE ON" : "REDE OFF"}
+                </span>
+              </div>
+              <div className="text-slate-400 flex flex-wrap gap-3">
+                <span className="flex items-center gap-1">
+                  <HardDrive className="h-3 w-3 text-emerald-400" /> {pc.disk_type} SMART:{" "}
+                  <strong className={pc.disk_smart_status === "OK" ? "text-emerald-300" : "text-rose-300"}>
+                    {pc.disk_smart_status}
+                  </strong>{" "}
+                  ({pc.disk_free_gb} GB / {pc.disk_free_pct}% livre)
+                </span>
+                <span>
+                  RAM: <strong className="text-slate-200">{pc.ram_percent}%</strong> ({pc.ram_used_gb}/{pc.ram_total_gb} GB)
+                </span>
+                <span>IP: {pc.local_ip}</span>
+              </div>
+            </div>
+          ))}
+        </div>
+      </div>
 
       {layers.map((layer) => {
         const layerAssets = assets.filter((a) => a.layer === layer.key);

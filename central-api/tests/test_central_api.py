@@ -206,3 +206,43 @@ def test_phase2_knowledge_rag_and_phase3_sla_report(client: TestClient):
     assert len(sla["stations"]) >= 4
 
 
+def test_pc_hardware_and_network_monitoring(client: TestClient):
+    fleet = client.get("/api/v1/computers").json()
+    assert fleet["summary"]["total_pcs"] >= 4
+    assert fleet["summary"]["offline_pcs"] >= 1
+    assert fleet["summary"]["disk_alerts"] >= 1
+
+    stations = client.get("/api/v1/stations").json()
+    aldeota = next(s for s in stations if s["code"] == "POSTO-ALDEOTA-01")
+
+    # Add a new PDV PC
+    add_pc = client.post(
+        f"/api/v1/stations/{aldeota['id']}/computers",
+        json={
+            "machine_code": "PDV-ALDEOTA-CX2",
+            "machine_name": "PDV Caixa 02",
+            "machine_role": "PDV_CAIXA",
+            "local_ip": "192.168.1.22",
+            "ram_total_gb": 8.0,
+            "disk_total_gb": 240.0,
+            "disk_type": "SSD",
+        },
+    )
+    assert add_pc.status_code == 200
+    pc_id = add_pc.json()["id"]
+
+    # Toggle REDE ON -> REDE OFF
+    toggled = client.post(f"/api/v1/computers/{pc_id}/toggle-online").json()
+    assert toggled["is_online"] is False
+    assert toggled["overall_health"] == "OFFLINE"
+
+    # Simulate SSD SMART Critical incident -> classified as TI_POSTO
+    sim_ssd = client.post(
+        "/api/v1/incidents/simulate",
+        json={"station_id": aldeota["id"], "scenario": "pc_ssd_smart_critical"},
+    )
+    assert sim_ssd.status_code == 200
+    assert sim_ssd.json()["incident"]["responsible_party"] == "TI_POSTO"
+
+
+

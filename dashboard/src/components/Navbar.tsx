@@ -2,11 +2,12 @@
 
 import Link from "next/link";
 import { usePathname } from "next/navigation";
-import { Activity, AlertTriangle, BarChart3, BookOpen, Building2, Cpu, FileText, Radio, ShieldCheck } from "lucide-react";
+import { Activity, AlertTriangle, BarChart3, BookOpen, Building2, Cpu, FileText, Monitor, Radio, ShieldCheck } from "lucide-react";
 
 const navItems = [
   { href: "/", label: "NOC Geral", icon: Activity },
   { href: "/stations", label: "Clientes / Postos", icon: Building2 },
+  { href: "/pcs", label: "PCs & Hardware", icon: Monitor },
   { href: "/incidents", label: "Incidentes", icon: AlertTriangle },
   { href: "/knowledge", label: "Base RAG & IA", icon: BookOpen },
   { href: "/sla", label: "SLA & Escopo", icon: BarChart3 },

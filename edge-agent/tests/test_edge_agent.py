@@ -23,6 +23,10 @@ def test_three_layer_diagnostics_in_simulator_mode():
     assert healthy["three_layer_summary"]["test_1_pista"] == "OK"
     assert healthy["three_layer_summary"]["test_2_rede_local"] == "OK"
     assert healthy["three_layer_summary"]["test_3_nuvem_sefaz"] == "OK"
+    assert healthy["health"]["disk_smart_status"] == "OK"
+    assert healthy["health"]["network_online"] is True
+    assert healthy["health"]["ram_total_gb"] > 0
+    assert healthy["health"]["disk_free_gb"] >= 0
 
     degraded = run_three_layer_diagnostics(
         simulated_failures=["CONCENTRADOR"],

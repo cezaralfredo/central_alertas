@@ -32,14 +32,41 @@ class Station(SQLModel, table=True):
     created_at: datetime = Field(default_factory=utcnow)
 
 
+class StationComputer(SQLModel, table=True):
+    id: Optional[int] = Field(default=None, primary_key=True)
+    station_id: int = Field(index=True, foreign_key="station.id")
+    machine_code: str = Field(index=True)
+    machine_name: str
+    machine_role: str = "SERVIDOR"  # SERVIDOR | PDV_CAIXA | CONVENIENCIA | ESCRITORIO
+    hostname: str = ""
+    os_info: str = "Windows 11 Pro"
+    local_ip: str = "192.168.1.10"
+    nic_speed_mbps: int = 1000
+    is_online: bool = True
+    cpu_percent: float = 18.0
+    ram_total_gb: float = 8.0
+    ram_used_gb: float = 3.6
+    ram_percent: float = 45.0
+    disk_total_gb: float = 240.0
+    disk_free_gb: float = 156.0
+    disk_free_pct: float = 65.0
+    disk_type: str = "SSD"          # SSD | NVME | HDD
+    disk_model: str = "Kingston SSD 240GB"
+    disk_smart_status: str = "OK"   # OK | WARNING | CRITICAL
+    uptime_hours: float = 72.0
+    overall_health: str = "OK"      # OK | WARNING | CRITICAL | OFFLINE
+    last_seen: datetime = Field(default_factory=utcnow)
+    updated_at: datetime = Field(default_factory=utcnow)
+
+
 class MonitoredAsset(SQLModel, table=True):
     id: Optional[int] = Field(default=None, primary_key=True)
     station_id: int = Field(index=True, foreign_key="station.id")
     name: str
-    asset_type: str  # CONCENTRADOR | ATG | ACCESS_POINT | IMPRESSORA | SERVICO_WINDOWS | SEFAZ | INTERNET
-    layer: str       # PISTA | REDE_LOCAL | NUVEM_FISCAL
-    target: str      # IP:port or Windows service name
-    status: str = "OK"  # OK | WARNING | CRITICAL
+    asset_type: str
+    layer: str
+    target: str
+    status: str = "OK"
     latency_ms: Optional[float] = None
     is_whitelisted_action: bool = False
     details: str = ""
@@ -51,9 +78,9 @@ class Incident(SQLModel, table=True):
     station_id: int = Field(index=True, foreign_key="station.id")
     title: str
     symptom: str
-    layer: str              # PISTA | REDE_LOCAL | NUVEM_FISCAL
-    severity: str           # LOW | MEDIUM | HIGH | CRITICAL
-    responsible_party: str  # REPRESENTANTE | TI_POSTO | TECNICO_BOMBA | CONTADOR | OPERADORA
+    layer: str
+    severity: str
+    responsible_party: str
     can_resolve_remotely: bool = True
     requires_onsite: bool = False
     root_cause: str = ""
@@ -64,7 +91,7 @@ class Incident(SQLModel, table=True):
     dispatch_message: str = ""
     sanitized_log_excerpt: str = ""
     llm_provider_used: str = "rule_based"
-    status: str = "OPEN"  # OPEN | AWAITING_APPROVAL | APPROVED_QUEUED | RESOLVED | ESCALATED
+    status: str = "OPEN"
     created_at: datetime = Field(default_factory=utcnow)
     resolved_at: Optional[datetime] = None
 
@@ -76,10 +103,10 @@ class ActionApproval(SQLModel, table=True):
     command_name: str
     target_name: str
     approval_token: str = Field(index=True, unique=True)
-    status: str = "PENDING"  # PENDING | APPROVED | REJECTED | EXECUTED | FAILED
+    status: str = "PENDING"
     requested_by: str = "Agente NOC IA"
     decided_by: Optional[str] = None
-    channel: str = "DASHBOARD"  # DASHBOARD | TELEGRAM
+    channel: str = "DASHBOARD"
     execution_output: str = ""
     created_at: datetime = Field(default_factory=utcnow)
     decided_at: Optional[datetime] = None
@@ -89,7 +116,7 @@ class ActionApproval(SQLModel, table=True):
 class LLMProviderConfig(SQLModel, table=True):
     id: Optional[int] = Field(default=None, primary_key=True)
     name: str
-    provider_type: str  # openrouter | nvidia | opencode | gemini | openai | custom | rule_based
+    provider_type: str
     base_url: str
     api_key: str = ""
     model_name: str
@@ -97,7 +124,7 @@ class LLMProviderConfig(SQLModel, table=True):
     is_fallback: bool = False
     enabled: bool = True
     temperature: float = 0.1
-    last_test_status: str = "UNTESTED"  # UNTESTED | OK | ERROR
+    last_test_status: str = "UNTESTED"
     last_test_message: str = ""
     updated_at: datetime = Field(default_factory=utcnow)
 
@@ -105,12 +132,12 @@ class LLMProviderConfig(SQLModel, table=True):
 class KnowledgeArticle(SQLModel, table=True):
     id: Optional[int] = Field(default=None, primary_key=True)
     title: str
-    category: str = "IMEX_SISTEMA"  # CONCENTRADOR | ATG_TANQUES | SEFAZ_CE | TEF_PAGAMENTOS | IMEX_SISTEMA | REDE_INFRA
+    category: str = "IMEX_SISTEMA"
     equipment_brand: str = "IMEX / Geral"
     tags: str = ""
     symptom_keywords: str = ""
     solution_steps: str
-    scope_owner: str = "REPRESENTANTE"  # REPRESENTANTE | TI_POSTO | TECNICO_BOMBA | CONTADOR
+    scope_owner: str = "REPRESENTANTE"
     created_at: datetime = Field(default_factory=utcnow)
     updated_at: datetime = Field(default_factory=utcnow)
 
@@ -133,6 +160,40 @@ class StationCreateUpdate(SQLModel):
     atg_target: str = "192.168.1.55:10001"
     ap_target: str = "192.168.1.60:80"
     create_default_assets: bool = True
+
+
+class StationComputerCreateUpdate(SQLModel):
+    machine_code: str
+    machine_name: str
+    machine_role: str = "PDV_CAIXA"
+    local_ip: str = "192.168.1.20"
+    os_info: str = "Windows 11 Pro"
+    ram_total_gb: float = 8.0
+    disk_total_gb: float = 240.0
+    disk_type: str = "SSD"
+    disk_model: str = "SSD 240GB"
+
+
+class PCTelemetryPayload(SQLModel):
+    machine_code: str = "SRV-PRINCIPAL"
+    machine_name: str = "Servidor Principal"
+    machine_role: str = "SERVIDOR"
+    hostname: str = ""
+    os_info: str = "Windows"
+    local_ip: str = "127.0.0.1"
+    is_online: bool = True
+    nic_speed_mbps: int = 1000
+    cpu_percent: float = 10.0
+    ram_total_gb: float = 8.0
+    ram_used_gb: float = 3.2
+    ram_percent: float = 40.0
+    disk_total_gb: float = 240.0
+    disk_free_gb: float = 150.0
+    disk_free_pct: float = 62.5
+    disk_type: str = "SSD"
+    disk_model: str = "SSD Principal"
+    disk_smart_status: str = "OK"
+    uptime_hours: float = 24.0
 
 
 class AssetCreateUpdate(SQLModel):
@@ -176,6 +237,7 @@ class EdgeHeartbeatPayload(SQLModel):
     cert_days_remaining: int = 90
     disk_free_pct: float = 65.0
     contingency_pending_nfce: int = 0
+    pc_telemetry: Optional[PCTelemetryPayload] = None
     assets: List[AssetHeartbeatItem] = []
     log_excerpt: str = ""
 

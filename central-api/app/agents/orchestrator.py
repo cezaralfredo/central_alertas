@@ -243,6 +243,78 @@ def _deterministic_specialist_triage(
             ),
         }
 
+    # 8. PC Hardware & Network Health (SSD SMART / Free Disk / RAM / PC Offline)
+    if "smart" in lower_logs or "ssd" in lower_logs or "disco crítico" in lower_logs or "espaço livre" in lower_logs:
+        return {
+            "title": "Risco Crítico em HD/SSD do Computador (Saúde SMART / Espaço Livre)",
+            "layer": "REDE_LOCAL",
+            "severity": "CRITICAL",
+            "responsible_party": "TI_POSTO",
+            "can_resolve_remotely": False,
+            "requires_onsite": True,
+            "root_cause": (
+                "O monitoramento de hardware detectou degradação física SMART no HD/SSD ou esgotamento crítico de espaço em disco (< 10% livre), "
+                "com risco iminente de corromper arquivos ou travar a emissão de XML de NFC-e."
+            ),
+            "recommended_action": (
+                "Realizar backup imediato e acionar o TI do posto para substituição preventiva do SSD e limpeza de arquivos temporários do Windows."
+            ),
+            "safe_remote_command": None,
+            "safe_remote_target": None,
+            "dispatch_target_role": "TI_POSTO" if station.has_local_it else "GERENTE_POSTO",
+            "dispatch_message": (
+                f"Olá {station.manager_name or 'equipe'}, nosso alerta preditivo detectou falha de saúde SMART / disco cheio em computador do {station.name}. "
+                "Recomendamos acionar o técnico de informática com urgência para troca preventiva do SSD antes que o caixa pare."
+            ),
+        }
+
+    if "memória ram" in lower_logs or "memoria ram" in lower_logs or "ram saturada" in lower_logs:
+        return {
+            "title": "Saturação de Memória RAM em Estação / PDV (> 90%)",
+            "layer": "REDE_LOCAL",
+            "severity": "HIGH",
+            "responsible_party": "TI_POSTO",
+            "can_resolve_remotely": True,
+            "requires_onsite": False,
+            "root_cause": (
+                "Uso excessivo de memória RAM (> 90%) na máquina do posto, causando lentidão no PDV, travamentos de tela e demora no TEF."
+            ),
+            "recommended_action": (
+                "Orientar o TI do posto a fechar processos desnecessários do Windows, agendar reinicialização fora do pico e avaliar upgrade de memória RAM."
+            ),
+            "safe_remote_command": None,
+            "safe_remote_target": None,
+            "dispatch_target_role": "TI_POSTO" if station.has_local_it else "GERENTE_POSTO",
+            "dispatch_message": (
+                f"Olá {station.manager_name or 'equipe'}, detectamos consumo elevado de memória RAM (> 90%) em um computador do {station.name}, "
+                "o que pode causar lentidão no atendimento. Recomendamos reinício programado da máquina na troca de turno e revisão pelo TI."
+            ),
+        }
+
+    if "pc offline" in lower_logs or "computador offline" in lower_logs or "estação sem rede" in lower_logs:
+        return {
+            "title": "Computador / PDV Offline na Rede Local",
+            "layer": "REDE_LOCAL",
+            "severity": "HIGH",
+            "responsible_party": "TI_POSTO",
+            "can_resolve_remotely": False,
+            "requires_onsite": True,
+            "root_cause": (
+                "O computador parou de enviar sinais de vida (heartbeat) e perdeu conexão com a rede local/internet. "
+                "Causas prováveis: PC desligado, cabo de rede desconectado/oxidado ou queda de nobreak na estação."
+            ),
+            "recommended_action": (
+                "Confirmar no local se o computador está ligado, se o LED da placa de rede/switch está aceso e se há acesso à rede local."
+            ),
+            "safe_remote_command": None,
+            "safe_remote_target": None,
+            "dispatch_target_role": "TI_POSTO" if station.has_local_it else "GERENTE_POSTO",
+            "dispatch_message": (
+                f"Olá {station.manager_name or 'equipe'}, identificamos que um dos computadores do {station.name} ficou OFFLINE na rede. "
+                "Por favor, verifiquem se a máquina está ligada e se o cabo de rede está bem conectado."
+            ),
+        }
+
     # Default fallback
     return {
         "title": symptom_hint or "Anomalia Operacional Detectada",

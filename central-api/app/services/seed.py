@@ -9,6 +9,7 @@ from app.models import (
     LLMProviderConfig,
     MonitoredAsset,
     Station,
+    StationComputer,
     utcnow,
 )
 
@@ -189,8 +190,153 @@ def create_standard_station_assets(
     session.commit()
 
 
+def create_default_station_computer(session: Session, station: Station) -> None:
+    existing = session.exec(select(StationComputer).where(StationComputer.station_id == station.id)).first()
+    if existing or station.id is None:
+        return
+    pc = StationComputer(
+        station_id=station.id,
+        machine_code=f"SRV-{station.code[:12]}",
+        machine_name="Servidor Retaguarda / Caixa Principal",
+        machine_role="SERVIDOR",
+        hostname=f"WIN-{station.code[:10]}",
+        os_info="Windows 11 Pro",
+        local_ip="192.168.1.10",
+        nic_speed_mbps=1000,
+        is_online=True,
+        cpu_percent=16.5,
+        ram_total_gb=8.0,
+        ram_used_gb=3.4,
+        ram_percent=42.5,
+        disk_total_gb=240.0,
+        disk_free_gb=168.0,
+        disk_free_pct=70.0,
+        disk_type="SSD",
+        disk_model="Kingston A400 240GB",
+        disk_smart_status="OK",
+        uptime_hours=48.0,
+        overall_health="OK",
+    )
+    session.add(pc)
+    session.commit()
+
+
+def _seed_demo_computers_if_empty(session: Session) -> None:
+    if session.exec(select(StationComputer)).first():
+        return
+    all_stations = list(session.exec(select(Station)).all())
+    for st in all_stations:
+        if st.id is None:
+            continue
+        if st.code == "POSTO-BEIRAMAR-02":
+            session.add(
+                StationComputer(
+                    station_id=st.id,
+                    machine_code="SRV-BEIRAMAR-01",
+                    machine_name="Servidor Retaguarda Beira Mar",
+                    machine_role="SERVIDOR",
+                    hostname="SRV-BEIRAMAR",
+                    os_info="Windows 10 Pro",
+                    local_ip="192.168.1.10",
+                    nic_speed_mbps=1000,
+                    is_online=True,
+                    cpu_percent=34.0,
+                    ram_total_gb=8.0,
+                    ram_used_gb=5.8,
+                    ram_percent=72.5,
+                    disk_total_gb=240.0,
+                    disk_free_gb=26.4,
+                    disk_free_pct=11.0,
+                    disk_type="SSD",
+                    disk_model="WD Green SSD 240GB",
+                    disk_smart_status="WARNING",
+                    uptime_hours=312.0,
+                    overall_health="WARNING",
+                )
+            )
+            session.add(
+                StationComputer(
+                    station_id=st.id,
+                    machine_code="PDV-BEIRAMAR-CX1",
+                    machine_name="PDV Caixa Pista 01",
+                    machine_role="PDV_CAIXA",
+                    hostname="PDV-BM-01",
+                    os_info="Windows 10 IoT",
+                    local_ip="192.168.1.21",
+                    nic_speed_mbps=100,
+                    is_online=True,
+                    cpu_percent=61.0,
+                    ram_total_gb=4.0,
+                    ram_used_gb=3.6,
+                    ram_percent=90.0,
+                    disk_total_gb=120.0,
+                    disk_free_gb=54.0,
+                    disk_free_pct=45.0,
+                    disk_type="SSD",
+                    disk_model="Kingston SSD 120GB",
+                    disk_smart_status="OK",
+                    uptime_hours=190.0,
+                    overall_health="WARNING",
+                )
+            )
+        elif st.code == "POSTO-MESSEJANA-03":
+            session.add(
+                StationComputer(
+                    station_id=st.id,
+                    machine_code="SRV-MESSEJANA-01",
+                    machine_name="Servidor Principal BR-116",
+                    machine_role="SERVIDOR",
+                    hostname="SRV-MESS-01",
+                    os_info="Windows 11 Pro",
+                    local_ip="192.168.1.10",
+                    nic_speed_mbps=1000,
+                    is_online=True,
+                    cpu_percent=22.0,
+                    ram_total_gb=16.0,
+                    ram_used_gb=6.1,
+                    ram_percent=38.1,
+                    disk_total_gb=480.0,
+                    disk_free_gb=298.0,
+                    disk_free_pct=62.0,
+                    disk_type="NVME",
+                    disk_model="Samsung NVMe 480GB",
+                    disk_smart_status="OK",
+                    uptime_hours=120.0,
+                    overall_health="OK",
+                )
+            )
+            session.add(
+                StationComputer(
+                    station_id=st.id,
+                    machine_code="PDV-MESSEJANA-CONV",
+                    machine_name="PDV Loja de Conveniência",
+                    machine_role="CONVENIENCIA",
+                    hostname="PDV-CONV-02",
+                    os_info="Windows 10 Pro",
+                    local_ip="192.168.1.25",
+                    nic_speed_mbps=0,
+                    is_online=False,
+                    cpu_percent=0.0,
+                    ram_total_gb=8.0,
+                    ram_used_gb=0.0,
+                    ram_percent=0.0,
+                    disk_total_gb=240.0,
+                    disk_free_gb=140.0,
+                    disk_free_pct=58.3,
+                    disk_type="SSD",
+                    disk_model="Crucial BX500 240GB",
+                    disk_smart_status="OK",
+                    uptime_hours=0.0,
+                    overall_health="OFFLINE",
+                )
+            )
+        else:
+            create_default_station_computer(session, st)
+    session.commit()
+
+
 def seed_initial_data(session: Session) -> None:
-    """Populate LLM provider presets, RAG Knowledge Base articles, and demo stations on first run."""
+    """Populate LLM provider presets, RAG Knowledge Base articles, demo stations, and PCs on first run."""
     _seed_knowledge_articles(session)
 
     existing_llm = session.exec(select(LLMProviderConfig)).first()
@@ -249,6 +395,7 @@ def seed_initial_data(session: Session) -> None:
 
     existing_station = session.exec(select(Station)).first()
     if existing_station:
+        _seed_demo_computers_if_empty(session)
         return
 
     stations = [
@@ -414,3 +561,4 @@ def seed_initial_data(session: Session) -> None:
     )
     session.add(inc2)
     session.commit()
+    _seed_demo_computers_if_empty(session)

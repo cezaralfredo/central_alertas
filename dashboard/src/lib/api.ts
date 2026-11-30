@@ -38,6 +38,50 @@ export interface MonitoredAsset {
   updated_at: string;
 }
 
+export interface StationComputer {
+  id: number;
+  station_id: number;
+  machine_code: string;
+  machine_name: string;
+  machine_role: string;
+  hostname: string;
+  os_info: string;
+  local_ip: string;
+  nic_speed_mbps: number;
+  is_online: boolean;
+  cpu_percent: number;
+  ram_total_gb: number;
+  ram_used_gb: number;
+  ram_percent: number;
+  disk_total_gb: number;
+  disk_free_gb: number;
+  disk_free_pct: number;
+  disk_type: string;
+  disk_model: string;
+  disk_smart_status: string;
+  uptime_hours: number;
+  overall_health: string;
+  last_seen: string;
+  updated_at: string;
+}
+
+export interface ComputersFleetResponse {
+  summary: {
+    total_pcs: number;
+    online_pcs: number;
+    offline_pcs: number;
+    disk_alerts: number;
+    ram_alerts: number;
+  };
+  items: {
+    computer: StationComputer;
+    station_name: string;
+    station_code: string;
+    neighborhood: string;
+    has_local_it: boolean;
+  }[];
+}
+
 export interface Incident {
   id: number;
   station_id: number;

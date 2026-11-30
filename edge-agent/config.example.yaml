@@ -1,5 +1,9 @@
 station_code: "POSTO-ALDEOTA-01"
 station_name: "Posto Aldeota Matriz"
+machine_code: "SRV-ALDEOTA-01"
+machine_name: "Servidor Retaguarda Principal"
+machine_role: "SERVIDOR"
+disk_mount: "C:\\"
 central_url: "http://localhost:8000"
 api_key: "qos-demo-aldeota-key"
 interval_seconds: 30
@@ -52,7 +56,6 @@ monitored_services:
     display_name: "Spooler de Impressao Windows"
     layer: "REDE_LOCAL"
 
-# Whitelist ESTRITA: apenas servicos listados aqui podem ser reiniciados mediante token de aprovacao
 allowed_restart_services:
   - "ImexIntegradorPista"
   - "SiTefService"
