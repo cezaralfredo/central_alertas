@@ -167,6 +167,12 @@ export default function VisualGuidePage() {
           </div>
 
           <div className="flex flex-wrap items-center gap-2 print:hidden">
+            <Link
+              href="/manual"
+              className="px-3.5 py-2 rounded-lg bg-slate-800 hover:bg-slate-700 border border-emerald-500/40 text-xs font-bold text-emerald-400 flex items-center gap-1.5"
+            >
+              <BookOpen className="h-4 w-4" aria-hidden="true" /> Manual Completo Gestor (20 pág. PDF)
+            </Link>
             <button
               onClick={handleCopyLink}
               className="px-3.5 py-2 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-700 text-xs font-semibold text-white flex items-center gap-1.5"

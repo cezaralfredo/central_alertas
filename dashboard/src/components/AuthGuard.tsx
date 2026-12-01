@@ -7,6 +7,7 @@ import { getStoredToken } from "@/lib/api";
 const PUBLIC_PATHS = [
   "/login",
   "/guia",
+  "/manual",
   "/aprovar",
   "/privacidade",
   "/termos",

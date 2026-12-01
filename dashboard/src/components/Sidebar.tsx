@@ -17,6 +17,7 @@ import {
   FileBadge,
   FileText,
   Globe,
+  GraduationCap,
   LaptopMinimal,
   LogOut,
   Menu,
@@ -208,10 +209,11 @@ export function Sidebar() {
     {
       title: "Sistema & Apoio",
       items: [
+        { href: "/manual", label: "Manual do Gestor (PDF)", icon: GraduationCap, badge: 0, badgeStyle: "" },
+        { href: "/guia", label: "Guia Visual Rápido", icon: FileText, badge: 0, badgeStyle: "" },
         { href: "/conformidade", label: "Conformidade Meta & LGPD", icon: Scale, badge: 0, badgeStyle: "" },
         { href: "/usuarios", label: "Segurança & Watchdog", icon: Users, badge: 0, badgeStyle: "" },
         { href: "/settings/llm", label: "Provedores IA (LLMs)", icon: Cpu, badge: 0, badgeStyle: "" },
-        { href: "/guia", label: "Guia Visual / PDF", icon: FileText, badge: 0, badgeStyle: "" },
       ],
     },
   ];
