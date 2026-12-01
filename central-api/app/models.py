@@ -25,6 +25,7 @@ class Station(SQLModel, table=True):
     internet_online: bool = True
     wan_latency_ms: float = 18.0
     public_ip: str = ""
+    agent_linked: bool = False
     api_key: str = "qos-demo-key"
     overall_status: str = "ONLINE"
     pista_status: str = "OK"
@@ -196,6 +197,36 @@ class KnowledgeArticle(SQLModel, table=True):
     scope_owner: str = "REPRESENTANTE"
     created_at: datetime = Field(default_factory=utcnow)
     updated_at: datetime = Field(default_factory=utcnow)
+
+
+class UserAccount(SQLModel, table=True):
+    id: Optional[int] = Field(default=None, primary_key=True)
+    username: str = Field(index=True, unique=True)
+    full_name: str
+    password_hash: str
+    role: str = "ADMIN"  # ADMIN | VIEWER
+    station_id: Optional[int] = Field(default=None, index=True)
+    is_active: bool = True
+    last_login: Optional[datetime] = None
+    created_at: datetime = Field(default_factory=utcnow)
+
+
+class LoginRequest(SQLModel):
+    username: str
+    password: str
+
+
+class PasswordChangeRequest(SQLModel):
+    current_password: str
+    new_password: str
+
+
+class UserCreateRequest(SQLModel):
+    username: str
+    full_name: str
+    password: str
+    role: str = "ADMIN"
+    station_id: Optional[int] = None
 
 
 # --- API Payloads ---

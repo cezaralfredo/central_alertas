@@ -17,15 +17,17 @@ import {
   FileText,
   Globe,
   LaptopMinimal,
+  LogOut,
   Menu,
   Monitor,
   Moon,
   Radio,
   ShieldCheck,
   Sun,
+  Users,
   X,
 } from "lucide-react";
-import { apiFetch } from "@/lib/api";
+import { apiFetch, clearAuthSession, getStoredToken, getStoredUser } from "@/lib/api";
 
 interface SidebarBadges {
   openIncidents: number;
@@ -82,6 +84,7 @@ export function Sidebar() {
 
   useEffect(() => {
     setMobileOpen(false);
+    if (!getStoredToken()) return;
     apiFetch<{
       kpis: {
         open_incidents: number;
@@ -176,11 +179,22 @@ export function Sidebar() {
     {
       title: "Sistema & Apoio",
       items: [
+        { href: "/usuarios", label: "Segurança & Watchdog", icon: Users, badge: 0, badgeStyle: "" },
         { href: "/settings/llm", label: "Provedores IA (LLMs)", icon: Cpu, badge: 0, badgeStyle: "" },
         { href: "/guia", label: "Guia Visual / PDF", icon: FileText, badge: 0, badgeStyle: "" },
       ],
     },
   ];
+
+  if (pathname === "/login") {
+    return null;
+  }
+
+  const currentUser = getStoredUser();
+  const handleLogout = () => {
+    clearAuthSession();
+    window.location.href = "/login";
+  };
 
   const renderLinks = (isMobile = false) => (
     <div className="flex-1 overflow-y-auto py-4 px-3 space-y-5">
@@ -351,15 +365,25 @@ export function Sidebar() {
           </button>
 
           {collapsed ? (
-            <div className="flex justify-center pt-1" title={`Online • IA: ${badges.llmProvider}`}>
-              <span className="h-2.5 w-2.5 rounded-full bg-emerald-400" />
-            </div>
+            <button
+              onClick={handleLogout}
+              className="w-full flex justify-center py-1.5 text-slate-400 hover:text-rose-400"
+              title="Sair"
+            >
+              <LogOut className="h-4 w-4" />
+            </button>
           ) : (
-            <div className="rounded-lg bg-slate-950/80 border border-slate-800 px-3 py-2 text-[11px] flex items-center justify-between">
-              <span className="flex items-center gap-1.5 text-slate-300">
-                <span className="h-2 w-2 rounded-full bg-emerald-400" /> Fortaleza - CE
+            <div className="rounded-lg bg-slate-950/80 border border-slate-800 px-3 py-2 text-[11px] flex items-center justify-between gap-2">
+              <span className="flex items-center gap-1.5 text-slate-300 truncate">
+                <span className="h-2 w-2 rounded-full bg-emerald-400 shrink-0" />
+                <span className="truncate">{currentUser?.username || "Fortaleza - CE"}</span>
               </span>
-              <span className="font-mono text-[10px] text-emerald-400">{badges.llmProvider}</span>
+              <button
+                onClick={handleLogout}
+                className="text-rose-400 hover:underline font-semibold flex items-center gap-1 shrink-0"
+              >
+                <LogOut className="h-3 w-3" /> Sair
+              </button>
             </div>
           )}
         </div>

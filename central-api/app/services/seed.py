@@ -2,6 +2,7 @@ from datetime import date, timedelta
 import secrets
 from sqlmodel import Session, select
 
+from app.config import settings
 from app.llm.router import PROVIDER_PRESETS
 from app.models import (
     ActionApproval,
@@ -14,8 +15,10 @@ from app.models import (
     MonitoredSystemApp,
     Station,
     StationComputer,
+    UserAccount,
     utcnow,
 )
+from app.security.auth import hash_password
 
 
 def compute_cert_status(days_rem: int) -> str:
@@ -611,8 +614,23 @@ def _seed_extended_modules_if_empty(session: Session) -> None:
         session.commit()
 
 
+def _seed_default_admin(session: Session) -> None:
+    if session.exec(select(UserAccount)).first():
+        return
+    admin = UserAccount(
+        username=settings.default_admin_username.strip().lower(),
+        full_name="Administrador QOS Tec (Fortaleza)",
+        password_hash=hash_password(settings.default_admin_password),
+        role="ADMIN",
+        is_active=True,
+    )
+    session.add(admin)
+    session.commit()
+
+
 def seed_initial_data(session: Session) -> None:
-    """Populate LLM presets, RAG KB, demo stations, PCs, Apps, Certificates, and Internet Outages."""
+    """Populate Admin user, LLM presets, RAG KB, demo stations, PCs, Apps, Certificates, and Internet Outages."""
+    _seed_default_admin(session)
     _seed_knowledge_articles(session)
 
     existing_llm = session.exec(select(LLMProviderConfig)).first()

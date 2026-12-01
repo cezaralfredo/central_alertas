@@ -19,6 +19,11 @@ class Settings(BaseSettings):
     secret_key: str = "dev-secret-qos-tec-fortaleza"
     database_url: str = "sqlite:///./qostec_noc.db"
     cors_origins: str = "http://localhost:3000,http://127.0.0.1:3000"
+    require_auth: bool = True
+    default_admin_username: str = "admin"
+    default_admin_password: str = "qos@2026"
+    watchdog_timeout_seconds: int = 180
+    watchdog_interval_seconds: int = 60
 
     # Primary LLM configuration
     llm_provider: str = "openrouter"

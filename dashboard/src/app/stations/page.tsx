@@ -121,6 +121,19 @@ export default function StationsManagementPage() {
     setYamlModal(cfg);
   };
 
+  const handleDownloadWinInstaller = async (st: Station) => {
+    const res = await apiFetch<{ filename: string; script: string }>(
+      `/api/v1/stations/${st.id}/windows-installer?central_url=${encodeURIComponent(window.location.origin)}`
+    );
+    const blob = new Blob([res.script], { type: "text/plain;charset=utf-8" });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = res.filename;
+    a.click();
+    URL.revokeObjectURL(url);
+  };
+
   const handleDownloadYaml = () => {
     if (!yamlModal) return;
     const blob = new Blob([yamlModal.yaml], { type: "text/yaml;charset=utf-8" });
@@ -417,11 +430,18 @@ export default function StationsManagementPage() {
                   <td className="py-3.5 px-4">
                     <div className="flex items-center justify-end gap-1.5">
                       <button
+                        onClick={() => handleDownloadWinInstaller(st)}
+                        title="Baixar Instalador 1-Clique Serviço Invisível do Windows (.ps1)"
+                        className="px-2.5 py-1.5 rounded bg-emerald-500/15 border border-emerald-500/30 text-emerald-300 hover:bg-emerald-500/25 font-bold flex items-center gap-1"
+                      >
+                        <Download className="h-3.5 w-3.5" /> Serviço Win
+                      </button>
+                      <button
                         onClick={() => handleShowConfig(st)}
                         title="Gerar config.yaml do Edge Agent"
                         className="px-2.5 py-1.5 rounded bg-sky-500/15 border border-sky-500/30 text-sky-300 hover:bg-sky-500/25 font-medium flex items-center gap-1"
                       >
-                        <Download className="h-3.5 w-3.5" /> Agente YAML
+                        <Download className="h-3.5 w-3.5" /> YAML
                       </button>
                       <Link
                         href={`/stations/${st.id}`}

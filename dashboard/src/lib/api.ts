@@ -13,6 +13,10 @@ export interface Station {
   has_local_it: boolean;
   manager_name: string;
   manager_phone: string;
+  isp_name?: string;
+  has_backup_link?: boolean;
+  internet_online?: boolean;
+  agent_linked?: boolean;
   api_key: string;
   overall_status: string;
   pista_status: string;
@@ -330,18 +334,67 @@ export interface SLAReportResponse {
   }[];
 }
 
+export interface AuthUser {
+  id: number;
+  username: string;
+  full_name: string;
+  role: string;
+  station_id: number | null;
+}
+
+export function getStoredToken(): string {
+  if (typeof window === "undefined") return "";
+  return window.localStorage.getItem("qos_auth_token") || "";
+}
+
+export function getStoredUser(): AuthUser | null {
+  if (typeof window === "undefined") return null;
+  try {
+    const raw = window.localStorage.getItem("qos_auth_user");
+    return raw ? (JSON.parse(raw) as AuthUser) : null;
+  } catch {
+    return null;
+  }
+}
+
+export function clearAuthSession(): void {
+  if (typeof window === "undefined") return;
+  window.localStorage.removeItem("qos_auth_token");
+  window.localStorage.removeItem("qos_auth_user");
+}
+
 export async function apiFetch<T>(path: string, init?: RequestInit): Promise<T> {
+  const token = getStoredToken();
+  const authHeaders: Record<string, string> = token ? { Authorization: `Bearer ${token}` } : {};
+
   const res = await fetch(`${API_BASE}${path}`, {
     ...init,
     headers: {
       "Content-Type": "application/json",
-      ...(init?.headers || {}),
+      ...authHeaders,
+      ...((init?.headers as Record<string, string>) || {}),
     },
     cache: "no-store",
   });
+
+  if (res.status === 401 && typeof window !== "undefined") {
+    const cur = window.location.pathname;
+    if (cur !== "/login" && cur !== "/guia" && !path.includes("/auth/login")) {
+      clearAuthSession();
+      window.location.href = "/login";
+    }
+  }
+
   if (!res.ok) {
-    const errText = await res.text();
-    throw new Error(errText || `HTTP ${res.status}`);
+    let errMsg = `HTTP ${res.status}`;
+    try {
+      const errJson = await res.json();
+      errMsg = errJson.detail || JSON.stringify(errJson);
+    } catch {
+      const txt = await res.text();
+      if (txt) errMsg = txt;
+    }
+    throw new Error(errMsg);
   }
   return res.json() as Promise<T>;
 }

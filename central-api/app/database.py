@@ -31,6 +31,7 @@ def init_db() -> None:
                     "internet_online": "INTEGER DEFAULT 1",
                     "wan_latency_ms": "REAL DEFAULT 18.0",
                     "public_ip": "TEXT DEFAULT ''",
+                    "agent_linked": "INTEGER DEFAULT 0",
                 },
             )
             _ensure_sqlite_columns(

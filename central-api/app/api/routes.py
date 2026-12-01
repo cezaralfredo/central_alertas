@@ -35,6 +35,7 @@ from app.models import (
     StationCreateUpdate,
     utcnow,
 )
+from app.security.auth import get_current_user
 from app.services.rag_knowledge import answer_field_question, search_knowledge_articles
 from app.services.seed import (
     compute_cert_status,
@@ -42,9 +43,11 @@ from app.services.seed import (
     create_standard_station_assets,
 )
 from app.services.telegram_bot import telegram_service
+from app.services.watchdog import evaluate_silent_stations, get_watchdog_status
 
 
-router = APIRouter(prefix="/api/v1")
+router = APIRouter(prefix="/api/v1", dependencies=[Depends(get_current_user)])
+edge_router = APIRouter(prefix="/api/v1")
 
 
 def compute_pc_overall_health(pc: StationComputer) -> str:
@@ -197,7 +200,111 @@ def get_noc_overview(session: Session = Depends(get_session)) -> Dict[str, Any]:
             "has_api_key": bool(primary_llm and primary_llm.api_key),
         },
         "telegram_configured": telegram_service.is_configured,
+        "watchdog": get_watchdog_status(),
         "stations": stations,
+    }
+
+
+@router.get("/watchdog/status")
+def watchdog_status_endpoint() -> Dict[str, Any]:
+    return get_watchdog_status()
+
+
+@router.post("/watchdog/run-check")
+async def watchdog_run_now(
+    timeout_sec: Optional[int] = Query(default=None),
+    session: Session = Depends(get_session),
+) -> Dict[str, Any]:
+    triggered = await evaluate_silent_stations(session, timeout_sec=timeout_sec)
+    return {"checked": True, "triggered_count": len(triggered), "triggered": triggered}
+
+
+@router.post("/stations/{station_id}/toggle-watchdog")
+def toggle_station_watchdog(station_id: int, session: Session = Depends(get_session)) -> Station:
+    station = session.get(Station, station_id)
+    if not station:
+        raise HTTPException(status_code=404, detail="Posto não encontrado")
+    station.agent_linked = not station.agent_linked
+    if station.agent_linked and not station.last_heartbeat:
+        station.last_heartbeat = utcnow()
+    session.add(station)
+    session.commit()
+    session.refresh(station)
+    return station
+
+
+@router.get("/stations/{station_id}/windows-installer")
+def generate_windows_service_installer(
+    station_id: int,
+    request: Request,
+    central_url: Optional[str] = Query(default=None),
+    machine_code: Optional[str] = Query(default=None),
+    session: Session = Depends(get_session),
+) -> Dict[str, str]:
+    cfg_bundle = generate_station_edge_config(
+        station_id=station_id,
+        request=request,
+        central_url=central_url,
+        machine_code=machine_code,
+        machine_name=None,
+        machine_role=None,
+        session=session,
+    )
+    station = session.get(Station, station_id)
+    st_code = station.code if station else "POSTO"
+    yaml_content = cfg_bundle["yaml"]
+
+    ps_script = f"""# ==============================================================================
+# Instalador 1-Clique — Agente Vigilante Invisível QOS Tec (Windows SYSTEM Service)
+# Posto: {station.name if station else st_code} ({st_code})
+# Execute este arquivo como Administrador no PowerShell do Servidor / PDV
+# ==============================================================================
+$ErrorActionPreference = "Stop"
+$InstallDir = "C:\\QOSTec\\EdgeAgent"
+$TaskName = "QOSTec_EdgeAgent_{st_code}"
+
+Write-Host "[1/4] Criando diretório seguro em $InstallDir ..." -ForegroundColor Cyan
+New-Item -ItemType Directory -Force -Path $InstallDir | Out-Null
+
+Write-Host "[2/4] Gravando config.yaml exclusivo deste posto ..." -ForegroundColor Cyan
+$YamlContent = @'
+{yaml_content}
+'@
+Set-Content -Path "$InstallDir\\config.yaml" -Value $YamlContent -Encoding UTF8
+
+# Verifica se existe o executável compilado qos-edge-agent.exe na pasta atual ou instala via Python
+if (Test-Path ".\\qos-edge-agent.exe") {{
+    Copy-Item ".\\qos-edge-agent.exe" "$InstallDir\\qos-edge-agent.exe" -Force
+    $ExePath = "$InstallDir\\qos-edge-agent.exe"
+    $ExeArgs = "--config `"$InstallDir\\config.yaml`""
+}} else {{
+    Write-Host "[3/4] Configurando ambiente Python local invisível (pythonw.exe) ..." -ForegroundColor Cyan
+    if (Test-Path ".\\agent") {{
+        Copy-Item ".\\agent" "$InstallDir\\agent" -Recurse -Force
+        Copy-Item ".\\requirements.txt" "$InstallDir\\requirements.txt" -Force
+    }}
+    & python -m venv "$InstallDir\\.venv"
+    & "$InstallDir\\.venv\\Scripts\\pip.exe" install -q -r "$InstallDir\\requirements.txt"
+    $ExePath = "$InstallDir\\.venv\\Scripts\\pythonw.exe"
+    $ExeArgs = "-m agent.runner --config `"$InstallDir\\config.yaml`""
+}}
+
+Write-Host "[4/4] Registrando Serviço Automático Invisível (SYSTEM) no Windows ..." -ForegroundColor Cyan
+$Action = New-ScheduledTaskAction -Execute $ExePath -Argument $ExeArgs -WorkingDirectory $InstallDir
+$TriggerBoot = New-ScheduledTaskTrigger -AtStartup
+$Settings = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -StartWhenAvailable -RestartCount 999 -RestartInterval (New-TimeSpan -Minutes 1) -ExecutionTimeLimit (New-TimeSpan -Days 0)
+$Principal = New-ScheduledTaskPrincipal -UserId "SYSTEM" -LogonType ServiceAccount -RunLevel Highest
+
+Register-ScheduledTask -TaskName $TaskName -Action $Action -Trigger $TriggerBoot -Settings $Settings -Principal $Principal -Force | Out-Null
+Start-ScheduledTask -TaskName $TaskName
+
+Write-Host ""
+Write-Host "SUCESSO! O Agente QOS Tec está rodando em segundo plano (invisível ao operador) e iniciará junto com o Windows." -ForegroundColor Green
+"""
+    return {
+        "station_code": st_code,
+        "filename": f"instalar-agente-{st_code.lower()}.ps1",
+        "script": ps_script,
     }
 
 
@@ -1327,9 +1434,9 @@ def reject_remote_action(
     return approval
 
 
-# --- Edge Agent Outbound Endpoints ---
+# --- Edge Agent Outbound Endpoints (autenticados via station api_key) ---
 
-@router.post("/edge/heartbeat")
+@edge_router.post("/edge/heartbeat")
 async def ingest_edge_heartbeat(
     payload: EdgeHeartbeatPayload,
     session: Session = Depends(get_session),
@@ -1342,6 +1449,7 @@ async def ingest_edge_heartbeat(
 
     now = utcnow()
     was_internet_online = station.internet_online
+    station.agent_linked = True
     station.last_heartbeat = now
     station.cert_days_remaining = payload.cert_days_remaining
     station.disk_free_pct = payload.disk_free_pct
@@ -1574,7 +1682,7 @@ async def ingest_edge_heartbeat(
     }
 
 
-@router.get("/edge/commands")
+@edge_router.get("/edge/commands")
 def poll_approved_edge_commands(
     station_code: str,
     api_key: str,
@@ -1593,7 +1701,7 @@ def poll_approved_edge_commands(
     )
 
 
-@router.post("/edge/commands/result")
+@edge_router.post("/edge/commands/result")
 def report_edge_command_result(
     result: CommandExecutionResult,
     session: Session = Depends(get_session),

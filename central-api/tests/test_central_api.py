@@ -30,6 +30,15 @@ def client():
 
     app.dependency_overrides[get_session] = override_session
     with TestClient(app) as tc:
+        # Verify unauthenticated requests are blocked (401)
+        unauth = tc.get("/api/v1/overview")
+        assert unauth.status_code == 401
+
+        # Authenticate default admin and set Bearer token for the session
+        login_res = tc.post("/api/v1/auth/login", json={"username": "admin", "password": "qos@2026"})
+        assert login_res.status_code == 200
+        token = login_res.json()["access_token"]
+        tc.headers["Authorization"] = f"Bearer {token}"
         yield tc
     app.dependency_overrides.clear()
 
@@ -274,6 +283,40 @@ def test_apps_certificates_internet_and_remote_access_modules(client: TestClient
     rem = client.get("/api/v1/remote-access").json()
     assert rem["summary"]["total_hosts"] >= 4
     assert rem["items"][0]["anydesk_uri"].startswith("anydesk:")
+
+
+def test_auth_users_watchdog_and_windows_installer(client: TestClient):
+    # Invalid login rejected
+    bad = client.post("/api/v1/auth/login", json={"username": "admin", "password": "wrong"})
+    assert bad.status_code == 401
+
+    # Create VIEWER user scoped to station 1
+    stations = client.get("/api/v1/stations").json()
+    st_id = stations[0]["id"]
+    u_resp = client.post(
+        "/api/v1/users",
+        json={
+            "username": "cliente.aldeota",
+            "full_name": "Cliente Aldeota",
+            "password": "cliente123",
+            "role": "VIEWER",
+            "station_id": st_id,
+        },
+    )
+    assert u_resp.status_code == 200
+    assert u_resp.json()["role"] == "VIEWER"
+
+    # Generate 1-click Windows Service PowerShell installer
+    inst = client.get(f"/api/v1/stations/{st_id}/windows-installer").json()
+    assert inst["filename"].endswith(".ps1")
+    assert "Register-ScheduledTask" in inst["script"]
+
+    # Activate Watchdog on station and run check with 0s timeout to detect silence
+    client.post(f"/api/v1/stations/{st_id}/toggle-watchdog")
+    wd = client.post("/api/v1/watchdog/run-check?timeout_sec=0").json()
+    assert wd["checked"] is True
+    assert wd["triggered_count"] >= 1
+
 
 
 
