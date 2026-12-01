@@ -392,6 +392,75 @@ def test_whatsapp_dispatch_and_public_mobile_one_click_approval(client: TestClie
     assert cert_send.json()["ok"] is True
 
 
+def test_waha_qr_endpoints_and_jev_orchestrator_webhook(client: TestClient):
+    # 1) WAHA session endpoint responds gracefully even when local container is offline in unit test
+    waha_st = client.get("/api/v1/whatsapp/waha/session")
+    assert waha_st.status_code == 200
+    assert "status" in waha_st.json()
+
+    # 2) JEV dashboard seeded and simulator cross-checks live Messejana telemetry
+    jev = client.get("/api/v1/jev").json()
+    assert jev["config"]["mode"] == "COPILOT"
+    assert jev["summary"]["total_triaged"] >= 2
+
+    sim = client.post(
+        "/api/v1/jev/simulate-inbound",
+        json={
+            "sender_phone": "5585988112233",
+            "sender_name": "Gerente Messejana",
+            "message_text": "No Posto Messejana o Pinpad USB parou e a NFC-e deu erro 704!",
+        },
+    )
+    assert sim.status_code == 200
+    inter = sim.json()["interaction"]
+    assert inter["detected_intent"] == "SUPORTE_IMEX_PDV"
+    assert "Messejana" in inter["suggested_reply"]
+
+    # Switch WhatsApp back to SIMULATED_LOG and approve-send JEV suggestion
+    client.put(
+        "/api/v1/whatsapp/config",
+        json={
+            "provider_type": "SIMULATED_LOG",
+            "base_url": "local://simulated",
+            "instance_name": "default",
+            "representative_phone": "5585999990000",
+            "public_dashboard_url": "https://alerta.anauedesign.com.br",
+        },
+    )
+    approved = client.post(f"/api/v1/jev/logs/{inter['id']}/approve-send")
+    assert approved.status_code == 200
+    assert approved.json()["interaction"]["status"] == "APPROVED_SENT"
+
+    # 3) Inbound WAHA webhook ignores groups & fromMe, processes real inbound customer message
+    ignored_grp = client.post(
+        "/api/v1/webhooks/waha",
+        json={
+            "event": "message",
+            "payload": {"from": "120363000000@g.us", "fromMe": False, "body": "Bom dia grupo"},
+        },
+        headers={"Authorization": ""},
+    )
+    assert ignored_grp.status_code == 200
+    assert ignored_grp.json()["processed"] is False
+
+    real_msg = client.post(
+        "/api/v1/webhooks/waha",
+        json={
+            "event": "message.any",
+            "payload": {
+                "from": "5585997776655@c.us",
+                "fromMe": False,
+                "body": "Preciso falar com um atendente #humano urgente",
+                "_data": {"notifyName": "Caixa Posto Aldeota"},
+            },
+        },
+        headers={"Authorization": ""},
+    )
+    assert real_msg.status_code == 200
+    assert real_msg.json()["processed"] is True
+
+
+
 
 
 

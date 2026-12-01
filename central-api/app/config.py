@@ -41,6 +41,12 @@ class Settings(BaseSettings):
     telegram_bot_token: str = ""
     telegram_allowed_chat_ids: str = ""
 
+    # Embedded WAHA (WhatsApp HTTP API) & TypeSafe JEV
+    waha_base_url: str = "http://waha:3000"
+    waha_api_key: str = "qos-waha-internal-2026"
+    waha_default_session: str = "default"
+    typesafe_api_key: str = ""
+
     @property
     def cors_origin_list(self) -> List[str]:
         return [o.strip() for o in self.cors_origins.split(",") if o.strip()]

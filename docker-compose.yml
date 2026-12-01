@@ -19,8 +19,28 @@ services:
       - LLM_FALLBACK_BASE_URL=${LLM_FALLBACK_BASE_URL:-}
       - TELEGRAM_BOT_TOKEN=${TELEGRAM_BOT_TOKEN:-}
       - TELEGRAM_ALLOWED_CHAT_IDS=${TELEGRAM_ALLOWED_CHAT_IDS:-}
+      - WAHA_BASE_URL=${WAHA_BASE_URL:-http://waha:3000}
+      - WAHA_API_KEY=${WAHA_API_KEY:-qos-waha-internal-2026}
+      - WAHA_DEFAULT_SESSION=${WAHA_DEFAULT_SESSION:-default}
+      - TYPESAFE_API_KEY=${TYPESAFE_API_KEY:-}
     volumes:
       - central_alerta_data:/data
+    networks:
+      - central_alerta_net
+
+  waha:
+    image: ${WAHA_IMAGE:-devlikeapro/waha:noweb-arm-2026.7.2}
+    container_name: central_alerta_waha
+    restart: unless-stopped
+    environment:
+      - WAHA_DASHBOARD_ENABLED=false
+      - WHATSAPP_DEFAULT_ENGINE=NOWEB
+      - WHATSAPP_RESTART_ALL_SESSIONS=True
+      - WAHA_API_KEY=${WAHA_API_KEY:-qos-waha-internal-2026}
+      - WHATSAPP_HOOK_URL=http://central-api:8000/api/v1/webhooks/waha
+      - WHATSAPP_HOOK_EVENTS=message.any,session.status,state.change
+    volumes:
+      - central_alerta_waha_sessions:/app/.sessions
     networks:
       - central_alerta_net
 
@@ -48,6 +68,7 @@ services:
 
 volumes:
   central_alerta_data:
+  central_alerta_waha_sessions:
 
 networks:
   central_alerta_net:

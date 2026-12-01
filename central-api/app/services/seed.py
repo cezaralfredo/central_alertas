@@ -19,6 +19,8 @@ from app.models import (
     UserAccount,
     WhatsAppConfig,
     WhatsAppDispatchLog,
+    JevConfig,
+    JevInteractionLog,
     utcnow,
 )
 from app.security.auth import hash_password
@@ -738,6 +740,66 @@ def _seed_extended_modules_if_empty(session: Session) -> None:
                 ),
                 delivery_status="SIMULATED",
                 approval_url=app_url,
+            )
+        )
+        session.commit()
+
+    # 7. Seed JEV Orchestrator config and realistic triage examples if empty
+    if not session.exec(select(JevConfig)).first():
+        session.add(
+            JevConfig(
+                enabled=True,
+                mode="COPILOT",
+                engine_provider="HYBRID_SYSTEM_ONE",
+                ignore_groups=True,
+                anti_ban_jitter=True,
+                auto_handoff_on_critical=True,
+            )
+        )
+        session.commit()
+
+    if not session.exec(select(JevInteractionLog)).first() and all_stations:
+        st_m = next((s for s in all_stations if "MESSEJANA" in s.code), all_stations[0])
+        st_b = next((s for s in all_stations if "BEIRAMAR" in s.code), all_stations[0])
+        session.add(
+            JevInteractionLog(
+                station_id=st_m.id,
+                sender_phone="5585987654321",
+                sender_name=st_m.manager_name or "Gerente Messejana",
+                inbound_text="Bom dia! O caixa 01 não está reconhecendo o Pinpad USB no TEF e deu rejeição 704 de horário na NFC-e.",
+                detected_intent="SUPORTE_IMEX_PDV",
+                urgency_score=78,
+                confidence=0.96,
+                responsible_scope="REPRESENTANTE",
+                handoff_to_human=False,
+                suggested_reply=(
+                    f"Olá! Sou o assistente técnico *JEV • QOS Tec*.\n"
+                    f"📡 *Diagnóstico em tempo real no {st_m.name}:* Relógio Windows com desvio de -285s contra NTP.br | Pinpad USB esperado em COM3, detectado em COM6.\n\n"
+                    "Nossa central já identificou a troca de porta USB e o atraso do relógio, encaminhando o ajuste remoto imediato!"
+                ),
+                auto_replied=False,
+                engine_used="JEV_HYBRID_LOCAL",
+                status="SUGGESTED",
+            )
+        )
+        session.add(
+            JevInteractionLog(
+                station_id=st_b.id,
+                sender_phone="5585991122334",
+                sender_name=st_b.manager_name or "Gerente Beira Mar",
+                inbound_text="A bomba 02 da ilha principal travou o bico mecânico e apagou o display lateral.",
+                detected_intent="FALHA_PISTA_BOMBA",
+                urgency_score=88,
+                confidence=0.93,
+                responsible_scope="TECNICO_BOMBA",
+                handoff_to_human=True,
+                suggested_reply=(
+                    f"Olá! Recebemos o alerta de pista no *{st_b.name}*.\n"
+                    "Atenção: falha física/mecânica de bico ou display na ilha exige *Assistência Técnica Credenciada de Bombas* (lacre INMETRO). Também notifiquei o representante QOS Tec!"
+                ),
+                auto_replied=False,
+                engine_used="JEV_HYBRID_LOCAL",
+                status="HANDOFF_PENDING",
             )
         )
         session.commit()

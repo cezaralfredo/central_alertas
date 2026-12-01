@@ -19,6 +19,10 @@ from app.models import (
     Incident,
     InternetConfigUpdate,
     InternetOutage,
+    JevConfig,
+    JevConfigUpdate,
+    JevInteractionLog,
+    JevSimulateInboundRequest,
     KnowledgeArticle,
     KnowledgeArticleCreateUpdate,
     KnowledgeAskRequest,
@@ -36,6 +40,7 @@ from app.models import (
     StationComputerCreateUpdate,
     StationCreateUpdate,
     StationSentinelState,
+    WahaPairCodeRequest,
     WhatsAppConfig,
     WhatsAppConfigUpdate,
     WhatsAppDispatchLog,
@@ -43,6 +48,7 @@ from app.models import (
     utcnow,
 )
 from app.security.auth import get_current_user
+from app.services.jev_engine import get_or_create_jev_config, process_inbound_whatsapp_with_jev
 from app.services.rag_knowledge import answer_field_question, search_knowledge_articles
 from app.services.seed import (
     compute_cert_status,
@@ -57,6 +63,11 @@ from app.services.whatsapp_dispatcher import (
     get_or_create_whatsapp_config,
     notify_incident_via_whatsapp,
     send_whatsapp_message,
+    waha_fetch_qr_code,
+    waha_get_session_status,
+    waha_logout_session,
+    waha_request_pairing_code,
+    waha_start_or_restart_session,
 )
 
 
@@ -2640,4 +2651,194 @@ def decide_public_approval_by_token(
     session.commit()
     session.refresh(approval)
     return {"status": "executed", "approval": approval.model_dump()}
+
+
+# --- Conexão Direta WAHA (QR Code & Código de Pareamento estilo DeskcommCRM) ---
+
+@router.get("/whatsapp/waha/session")
+async def get_waha_session_endpoint(session: Session = Depends(get_session)) -> Dict[str, Any]:
+    cfg = get_or_create_whatsapp_config(session)
+    return await waha_get_session_status(cfg)
+
+
+@router.post("/whatsapp/waha/start")
+async def start_waha_session_endpoint(session: Session = Depends(get_session)) -> Dict[str, Any]:
+    cfg = get_or_create_whatsapp_config(session)
+    return await waha_start_or_restart_session(session, cfg)
+
+
+@router.get("/whatsapp/waha/qr")
+async def get_waha_qr_endpoint(session: Session = Depends(get_session)) -> Dict[str, Any]:
+    cfg = get_or_create_whatsapp_config(session)
+    return await waha_fetch_qr_code(cfg)
+
+
+@router.post("/whatsapp/waha/request-code")
+async def request_waha_pairing_code_endpoint(
+    body: WahaPairCodeRequest,
+    session: Session = Depends(get_session),
+) -> Dict[str, Any]:
+    cfg = get_or_create_whatsapp_config(session)
+    return await waha_request_pairing_code(cfg, body.phone_number)
+
+
+@router.post("/whatsapp/waha/logout")
+async def logout_waha_session_endpoint(session: Session = Depends(get_session)) -> Dict[str, Any]:
+    cfg = get_or_create_whatsapp_config(session)
+    return await waha_logout_session(cfg)
+
+
+# --- Orquestrador JEV (System-One Triage + RAG + Telemetria Ao Vivo + Handoff Humano) ---
+
+@router.get("/jev")
+def get_jev_dashboard_hub(session: Session = Depends(get_session)) -> Dict[str, Any]:
+    cfg = get_or_create_jev_config(session)
+    cfg_dict = cfg.model_dump()
+    raw_k = cfg_dict.get("typesafe_api_key") or ""
+    cfg_dict["has_typesafe_key"] = bool(raw_k)
+    cfg_dict["typesafe_api_key"] = f"{raw_k[:6]}...{raw_k[-4:]}" if len(raw_k) > 10 else ("***" if raw_k else "")
+
+    logs = list(
+        session.exec(select(JevInteractionLog).order_by(col(JevInteractionLog.created_at).desc()).limit(50)).all()
+    )
+    stations_map = {s.id: s for s in session.exec(select(Station)).all()}
+    enriched = []
+    for lg in logs:
+        st = stations_map.get(lg.station_id) if lg.station_id else None
+        enriched.append(
+            {
+                "log": lg,
+                "station_name": st.name if st else "Não vinculado / Geral",
+            }
+        )
+
+    avg_conf = round(sum(l.confidence for l in logs) / len(logs), 2) if logs else 0.95
+    return {
+        "config": cfg_dict,
+        "summary": {
+            "total_triaged": len(logs),
+            "auto_replied": sum(1 for l in logs if l.auto_replied or l.status == "APPROVED_SENT"),
+            "handoff_pending": sum(1 for l in logs if l.status == "HANDOFF_PENDING"),
+            "avg_confidence_pct": round(avg_conf * 100, 1),
+        },
+        "logs": enriched,
+    }
+
+
+@router.put("/jev/config")
+def update_jev_config_endpoint(
+    body: JevConfigUpdate,
+    session: Session = Depends(get_session),
+) -> Dict[str, Any]:
+    cfg = get_or_create_jev_config(session)
+    cfg.enabled = body.enabled
+    cfg.mode = body.mode.strip().upper()
+    cfg.engine_provider = body.engine_provider.strip().upper()
+    if body.typesafe_api_key and "..." not in body.typesafe_api_key and body.typesafe_api_key != "***":
+        cfg.typesafe_api_key = body.typesafe_api_key.strip()
+    cfg.ignore_groups = body.ignore_groups
+    cfg.anti_ban_jitter = body.anti_ban_jitter
+    cfg.auto_handoff_on_critical = body.auto_handoff_on_critical
+    cfg.opt_out_keywords = body.opt_out_keywords.strip()
+    cfg.updated_at = utcnow()
+    session.add(cfg)
+    session.commit()
+    session.refresh(cfg)
+    return {"status": "updated", "mode": cfg.mode}
+
+
+@router.post("/jev/simulate-inbound")
+async def simulate_jev_inbound_message(
+    body: JevSimulateInboundRequest,
+    session: Session = Depends(get_session),
+) -> Dict[str, Any]:
+    log_entry = await process_inbound_whatsapp_with_jev(
+        session=session,
+        sender_phone=body.sender_phone,
+        sender_name=body.sender_name,
+        message_text=body.message_text,
+        is_group=False,
+        from_me=False,
+        is_simulation=True,
+    )
+    if not log_entry:
+        raise HTTPException(status_code=400, detail="O motor JEV está desativado nas configurações.")
+    session.refresh(log_entry)
+    return {"ok": True, "interaction": log_entry.model_dump()}
+
+
+@router.post("/jev/logs/{log_id}/approve-send")
+async def approve_and_send_jev_suggestion(
+    log_id: int,
+    session: Session = Depends(get_session),
+) -> Dict[str, Any]:
+    row = session.get(JevInteractionLog, log_id)
+    if not row:
+        raise HTTPException(status_code=404, detail="Interação JEV não encontrada.")
+    wa_cfg = get_or_create_whatsapp_config(session)
+    ok, detail, _ = await send_whatsapp_message(
+        session=session,
+        cfg=wa_cfg,
+        phone=row.sender_phone,
+        text=row.suggested_reply,
+        recipient_role="JEV_COPILOT_APROVADO",
+        station_id=row.station_id,
+    )
+    if ok:
+        row.status = "APPROVED_SENT"
+        session.add(row)
+        session.commit()
+        session.refresh(row)
+    return {"ok": ok, "message": detail, "interaction": row.model_dump()}
+
+
+@edge_router.post("/webhooks/waha")
+async def receive_waha_inbound_webhook(
+    request: Request,
+    session: Session = Depends(get_session),
+) -> Dict[str, Any]:
+    try:
+        data = await request.json()
+    except Exception:
+        return {"received": False}
+
+    event = data.get("event", "")
+    if event not in ("message", "message.any"):
+        return {"received": True, "ignored_event": event}
+
+    payload = data.get("payload") or {}
+    from_me = bool(payload.get("fromMe", False))
+    raw_from = str(payload.get("from") or "")
+    if from_me or not raw_from or "status@broadcast" in raw_from:
+        return {"received": True, "ignored": "from_me_or_broadcast"}
+
+    is_group = "@g.us" in raw_from
+    sender_phone = raw_from.split("@")[0].split(":")[0]
+    body_text = str(payload.get("body") or "").strip()
+    if not body_text:
+        return {"received": True, "ignored": "empty_body"}
+
+    inner = payload.get("_data") or {}
+    sender_name = str(inner.get("notifyName") or payload.get("notifyName") or "")
+
+    # Deduplicate same message if both 'message' and 'message.any' fire
+    recent = session.exec(
+        select(JevInteractionLog).order_by(col(JevInteractionLog.created_at).desc()).limit(1)
+    ).first()
+    if recent and recent.sender_phone.endswith(sender_phone[-8:]) and recent.inbound_text == body_text[:700]:
+        delta = (utcnow().replace(tzinfo=None) - recent.created_at.replace(tzinfo=None)).total_seconds()
+        if delta < 5.0:
+            return {"received": True, "deduplicated": True}
+
+    log_entry = await process_inbound_whatsapp_with_jev(
+        session=session,
+        sender_phone=sender_phone,
+        sender_name=sender_name,
+        message_text=body_text,
+        is_group=is_group,
+        from_me=from_me,
+        is_simulation=False,
+    )
+    return {"received": True, "processed": bool(log_entry)}
+
 

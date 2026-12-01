@@ -266,6 +266,37 @@ class WhatsAppDispatchLog(SQLModel, table=True):
     created_at: datetime = Field(default_factory=utcnow)
 
 
+class JevConfig(SQLModel, table=True):
+    id: Optional[int] = Field(default=None, primary_key=True)
+    enabled: bool = True
+    mode: str = "COPILOT"  # DISABLED | COPILOT | AUTOPILOT
+    engine_provider: str = "HYBRID_SYSTEM_ONE"  # HYBRID_SYSTEM_ONE | TYPESAFE_JEV_API
+    typesafe_api_key: str = ""
+    ignore_groups: bool = True
+    anti_ban_jitter: bool = True
+    auto_handoff_on_critical: bool = True
+    opt_out_keywords: str = "#parar,parar,#humano,atendente"
+    updated_at: datetime = Field(default_factory=utcnow)
+
+
+class JevInteractionLog(SQLModel, table=True):
+    id: Optional[int] = Field(default=None, primary_key=True)
+    station_id: Optional[int] = Field(default=None, index=True)
+    sender_phone: str = ""
+    sender_name: str = ""
+    inbound_text: str = ""
+    detected_intent: str = "SUPORTE_IMEX_PDV"
+    urgency_score: int = 50
+    confidence: float = 0.90
+    responsible_scope: str = "REPRESENTANTE"
+    handoff_to_human: bool = False
+    suggested_reply: str = ""
+    auto_replied: bool = False
+    engine_used: str = "JEV_SYSTEM_ONE"
+    status: str = "SUGGESTED"  # AUTO_REPLIED | SUGGESTED | HANDOFF_PENDING | APPROVED_SENT | IGNORED
+    created_at: datetime = Field(default_factory=utcnow)
+
+
 class LoginRequest(SQLModel):
     username: str
     password: str
@@ -384,6 +415,27 @@ class WhatsAppManualSendRequest(SQLModel):
 class PublicApprovalDecisionRequest(SQLModel):
     action: str = "APPROVE_AND_EXECUTE"  # APPROVE_AND_EXECUTE | REJECT
     decided_by: str = "Representante (WhatsApp 1-Clique)"
+
+
+class WahaPairCodeRequest(SQLModel):
+    phone_number: str
+
+
+class JevConfigUpdate(SQLModel):
+    enabled: bool = True
+    mode: str = "COPILOT"
+    engine_provider: str = "HYBRID_SYSTEM_ONE"
+    typesafe_api_key: str = ""
+    ignore_groups: bool = True
+    anti_ban_jitter: bool = True
+    auto_handoff_on_critical: bool = True
+    opt_out_keywords: str = "#parar,parar,#humano,atendente"
+
+
+class JevSimulateInboundRequest(SQLModel):
+    sender_phone: str = "5585988112233"
+    sender_name: str = "Gerente Posto Messejana"
+    message_text: str = "Cezar, o caixa 01 parou de passar cartão no Pinpad e a NFC-e deu erro de horário!"
 
 
 class PCTelemetryPayload(SQLModel):

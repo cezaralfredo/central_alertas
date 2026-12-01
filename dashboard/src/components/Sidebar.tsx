@@ -9,6 +9,7 @@ import {
   AppWindow,
   BarChart3,
   BookOpen,
+  Bot,
   Building2,
   ChevronLeft,
   ChevronRight,
@@ -191,6 +192,7 @@ export function Sidebar() {
     {
       title: "Inteligência & Gestão",
       items: [
+        { href: "/jev", label: "Agente JEV (IA WhatsApp)", icon: Bot, badge: 0, badgeStyle: "" },
         { href: "/knowledge", label: "Base RAG & IA", icon: BookOpen, badge: 0, badgeStyle: "" },
         { href: "/sla", label: "SLA & Escopo", icon: BarChart3, badge: 0, badgeStyle: "" },
         { href: "/simulator", label: "Simulador de Campo", icon: Radio, badge: 0, badgeStyle: "" },
