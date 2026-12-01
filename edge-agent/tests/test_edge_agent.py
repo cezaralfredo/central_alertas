@@ -3,11 +3,13 @@ import pytest
 from agent.collectors.log_sanitizer import sanitize_log_text
 from agent.config import load_edge_config
 from agent.mcp_server import (
+    check_station_sentinel,
     check_system_applications,
     configure_mcp_runtime,
     restart_allowed_service,
     restart_system_application,
     run_three_layer_diagnostics,
+    sync_windows_clock,
 )
 
 
@@ -71,4 +73,22 @@ def test_monitored_apps_and_remote_access_mcp():
 
     res = restart_system_application("METAPISTA", approval_token="valid-token-99999")
     assert "MetaPista" in res
+
+
+def test_sentinel_collectors_and_clock_sync():
+    cfg = load_edge_config()
+    configure_mcp_runtime(cfg, simulate=True)
+
+    sent = check_station_sentinel()
+    assert sent["backup"]["backup_status"] == "OK"
+    assert sent["clock"]["clock_status"] == "OK"
+    assert sent["contingency"]["contingency_status"] == "OK"
+    assert sent["peripherals"]["pinpad_status"] == "OK"
+
+    with pytest.raises(PermissionError):
+        sync_windows_clock(approval_token="")
+
+    out = sync_windows_clock(approval_token="approved-token-clock-123")
+    assert "ntp.br" in out.lower() or "w32tm" in out.lower()
+
 

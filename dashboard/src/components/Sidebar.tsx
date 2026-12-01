@@ -22,6 +22,7 @@ import {
   Monitor,
   Moon,
   Radio,
+  ShieldAlert,
   ShieldCheck,
   Sun,
   Users,
@@ -36,6 +37,7 @@ interface SidebarBadges {
   appsAlert: number;
   expiringCerts: number;
   internetOffline: number;
+  sentinelAlerts: number;
   llmProvider: string;
 }
 
@@ -51,6 +53,7 @@ export function Sidebar() {
     appsAlert: 0,
     expiringCerts: 0,
     internetOffline: 0,
+    sentinelAlerts: 0,
     llmProvider: "IA",
   });
 
@@ -93,6 +96,7 @@ export function Sidebar() {
         apps_alert?: number;
         expiring_certificates?: number;
         internet_offline?: number;
+        sentinel_alerts?: number;
       };
       active_llm: { provider_type: string };
     }>("/api/v1/overview")
@@ -104,6 +108,7 @@ export function Sidebar() {
           appsAlert: res.kpis.apps_alert || 0,
           expiringCerts: res.kpis.expiring_certificates || 0,
           internetOffline: res.kpis.internet_offline || 0,
+          sentinelAlerts: res.kpis.sentinel_alerts || 0,
           llmProvider: (res.active_llm?.provider_type || "rule_based").toUpperCase(),
         });
       })
@@ -145,6 +150,13 @@ export function Sidebar() {
       title: "Parque & Controles",
       items: [
         { href: "/stations", label: "Clientes / Postos", icon: Building2, badge: 0, badgeStyle: "" },
+        {
+          href: "/sentinela",
+          label: "Sentinela Caixa & Backup",
+          icon: ShieldAlert,
+          badge: badges.sentinelAlerts,
+          badgeStyle: "bg-rose-500 text-white",
+        },
         {
           href: "/pcs",
           label: "PCs & Hardware",

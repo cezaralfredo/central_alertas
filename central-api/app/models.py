@@ -116,6 +116,29 @@ class InternetOutage(SQLModel, table=True):
     notes: str = ""
 
 
+class StationSentinelState(SQLModel, table=True):
+    id: Optional[int] = Field(default=None, primary_key=True)
+    station_id: int = Field(index=True, unique=True, foreign_key="station.id")
+    backup_folder: str = "C:\\IMEX\\Backups"
+    latest_backup_file: str = "backup_diario.gbk"
+    backup_age_hours: float = 5.0
+    backup_size_mb: float = 410.0
+    backup_status: str = "OK"  # OK | WARNING | CRITICAL
+    ntp_server: str = "a.st1.ntp.br"
+    clock_drift_seconds: float = 0.8
+    clock_status: str = "OK"  # OK | WARNING | CRITICAL
+    contingency_folder: str = "C:\\IMEX\\NFCe\\Contingencia"
+    pending_xml_count: int = 0
+    oldest_xml_hours: float = 0.0
+    contingency_status: str = "OK"  # OK | WARNING | CRITICAL
+    pinpad_expected_port: str = "COM3"
+    pinpad_detected_port: str = "COM3"
+    pinpad_status: str = "OK"  # OK | PORT_CHANGED | DISCONNECTED
+    printer_name: str = "EPSON TM-T20X"
+    printer_status: str = "OK"  # OK | OFFLINE
+    updated_at: datetime = Field(default_factory=utcnow)
+
+
 class MonitoredAsset(SQLModel, table=True):
     id: Optional[int] = Field(default=None, primary_key=True)
     station_id: int = Field(index=True, foreign_key="station.id")
@@ -300,6 +323,13 @@ class InternetConfigUpdate(SQLModel):
     public_ip: str = ""
 
 
+class SentinelConfigUpdate(SQLModel):
+    backup_folder: str = "C:\\IMEX\\Backups"
+    contingency_folder: str = "C:\\IMEX\\NFCe\\Contingencia"
+    pinpad_expected_port: str = "COM3"
+    printer_name: str = "EPSON TM-T20X"
+
+
 class PCTelemetryPayload(SQLModel):
     machine_code: str = "SRV-PRINCIPAL"
     machine_name: str = "Servidor Principal"
@@ -383,6 +413,7 @@ class EdgeHeartbeatPayload(SQLModel):
     internet_online: bool = True
     isp_name: Optional[str] = None
     has_backup_link: Optional[bool] = None
+    sentinel_telemetry: Optional[dict] = None
     pc_telemetry: Optional[PCTelemetryPayload] = None
     system_apps: List[SystemAppHeartbeatItem] = []
     assets: List[AssetHeartbeatItem] = []

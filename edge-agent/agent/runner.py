@@ -6,12 +6,14 @@ import httpx
 from agent.collectors.log_sanitizer import read_sanitized_log_tail
 from agent.config import EdgeAgentConfig, load_edge_config
 from agent.mcp_server import (
+    check_station_sentinel,
     check_system_applications,
     clear_print_spooler,
     configure_mcp_runtime,
     restart_allowed_service,
     restart_system_application,
     run_three_layer_diagnostics,
+    sync_windows_clock,
     unlock_remote_access_daemon,
 )
 
@@ -21,6 +23,7 @@ async def send_heartbeat_and_process_commands(config: EdgeAgentConfig, simulate:
     diag = run_three_layer_diagnostics()
     health = diag["health"]
     apps_bundle = check_system_applications()
+    sentinel_bundle = check_station_sentinel()
     sefaz_log = read_sanitized_log_tail(config.log_files.get("sefaz", ""), simulate=simulate)
 
     payload = {
@@ -28,10 +31,11 @@ async def send_heartbeat_and_process_commands(config: EdgeAgentConfig, simulate:
         "api_key": config.api_key,
         "cert_days_remaining": health["cert_days_remaining"],
         "disk_free_pct": health["disk_free_pct"],
-        "contingency_pending_nfce": 0,
+        "contingency_pending_nfce": sentinel_bundle["contingency"]["pending_xml_count"],
         "internet_online": health.get("internet_online", True),
         "isp_name": config.isp_name,
         "has_backup_link": config.has_backup_link,
+        "sentinel_telemetry": sentinel_bundle,
         "pc_telemetry": {
             "machine_code": config.machine_code,
             "machine_name": config.machine_name,
@@ -86,6 +90,8 @@ async def send_heartbeat_and_process_commands(config: EdgeAgentConfig, simulate:
                     output = restart_system_application(app_code=target, approval_token=token)
                 elif name == "unlock_remote_access_daemon":
                     output = unlock_remote_access_daemon(tool_name=target, approval_token=token)
+                elif name == "sync_windows_clock":
+                    output = sync_windows_clock(approval_token=token)
                 elif name == "clear_print_spooler":
                     output = clear_print_spooler(approval_token=token)
                 else:

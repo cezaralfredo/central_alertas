@@ -318,6 +318,36 @@ def test_auth_users_watchdog_and_windows_installer(client: TestClient):
     assert wd["triggered_count"] >= 1
 
 
+def test_station_sentinel_backup_clock_and_usb(client: TestClient):
+    sent = client.get("/api/v1/sentinel").json()
+    assert sent["summary"]["total_monitored"] >= 4
+    assert sent["summary"]["backup_alerts"] >= 1
+    assert sent["summary"]["clock_alerts"] >= 1
+    assert sent["summary"]["usb_alerts"] >= 1
+
+    first_st_id = sent["items"][0]["sentinel"]["station_id"]
+
+    # Simulate clock drift and verify AI triage assigns sync_windows_clock safe command
+    sim = client.post(f"/api/v1/stations/{first_st_id}/simulate-sentinel?kind=clock_drift")
+    assert sim.status_code == 200
+    assert sim.json()["sentinel"]["clock_status"] == "CRITICAL"
+    assert sim.json()["incident"]["safe_remote_command"] == "sync_windows_clock"
+
+    # Sync clock back to NTP.br
+    synced = client.post(f"/api/v1/stations/{first_st_id}/sync-clock")
+    assert synced.status_code == 200
+    assert synced.json()["sentinel"]["clock_status"] == "OK"
+
+    # Simulate COM port change and repoint Pinpad
+    sim_usb = client.post(f"/api/v1/stations/{first_st_id}/simulate-sentinel?kind=pinpad_com_changed")
+    assert sim_usb.status_code == 200
+    assert sim_usb.json()["sentinel"]["pinpad_status"] == "PORT_CHANGED"
+    repointed = client.post(f"/api/v1/stations/{first_st_id}/repoint-pinpad")
+    assert repointed.status_code == 200
+    assert repointed.json()["sentinel"]["pinpad_status"] == "OK"
+
+
+
 
 
 

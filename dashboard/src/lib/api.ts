@@ -334,6 +334,46 @@ export interface SLAReportResponse {
   }[];
 }
 
+export interface StationSentinelState {
+  id: number;
+  station_id: number;
+  backup_folder: string;
+  latest_backup_file: string;
+  backup_age_hours: number;
+  backup_size_mb: number;
+  backup_status: string;
+  ntp_server: string;
+  clock_drift_seconds: number;
+  clock_status: string;
+  contingency_folder: string;
+  pending_xml_count: number;
+  oldest_xml_hours: number;
+  contingency_status: string;
+  pinpad_expected_port: string;
+  pinpad_detected_port: string;
+  pinpad_status: string;
+  printer_name: string;
+  printer_status: string;
+  updated_at: string;
+}
+
+export interface SentinelResponse {
+  summary: {
+    total_monitored: number;
+    backup_alerts: number;
+    clock_alerts: number;
+    contingency_alerts: number;
+    usb_alerts: number;
+  };
+  items: {
+    sentinel: StationSentinelState;
+    station_name: string;
+    station_code: string;
+    neighborhood: string;
+    has_local_it: boolean;
+  }[];
+}
+
 export interface AuthUser {
   id: number;
   username: string;

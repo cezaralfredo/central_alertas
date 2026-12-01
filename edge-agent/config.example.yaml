@@ -92,6 +92,15 @@ allowed_restart_services:
 
 certificate_pfx_path: ""
 simulated_cert_days_remaining: 42
+
+sentinel:
+  backup_folder: "C:\\IMEX\\Backups"
+  backup_max_age_hours: 24.0
+  ntp_server: "a.st1.ntp.br"
+  contingency_xml_folder: "C:\\IMEX\\NFCe\\Contingencia"
+  expected_pinpad_port: "COM3"
+  expected_printer_name: "EPSON TM-T20X"
+
 log_files:
   sefaz: "./sample_logs/sefaz_nfce.log"
   integrador: "./sample_logs/integrador_pista.log"

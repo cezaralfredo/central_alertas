@@ -14,6 +14,7 @@ ALLOWED_SAFE_COMMANDS = {
     "run_three_layer_diagnostics",
     "restart_system_application",
     "unlock_remote_access_daemon",
+    "sync_windows_clock",
 }
 
 SYSTEM_PROMPT_NOC = """Você é o Orquestrador de Agentes de IA da QOS Tec em Fortaleza - CE, especialista em automação de postos de combustíveis (ecossistema IMEX / Xpert / MetaPosto, concentradores Companytec / Horustech, consoles Veeder-Root ATG, TEF/SiTef e NFC-e SEFAZ-CE).
@@ -347,6 +348,82 @@ def _deterministic_specialist_triage(
             "dispatch_message": (
                 f"Olá {station.manager_name or 'Gerente'}, detectamos que o módulo {target_app} fechou/travou no {station.name} "
                 "e já estamos reabrindo remotamente para normalizar a operação."
+            ),
+        }
+
+    if "backup atrasado" in lower_logs or "backup crítico" in lower_logs or "sem backup" in lower_logs:
+        return {
+            "title": "Rotina de Backup Local do Banco Atrasada (> 24h) ou Inválida",
+            "layer": "REDE_LOCAL",
+            "severity": "HIGH",
+            "responsible_party": "REPRESENTANTE",
+            "can_resolve_remotely": True,
+            "requires_onsite": False,
+            "root_cause": (
+                "O Sentinela detectou que a pasta local de backups do posto não recebeu um arquivo íntegro (.gbk/.bak/.zip) "
+                "dentro da janela segura de 24 horas."
+            ),
+            "recommended_action": (
+                "Acessar remotamente o servidor, verificar o agendador de backup local e validar sincronismo com o IMEX WEB."
+            ),
+            "safe_remote_command": None,
+            "safe_remote_target": None,
+            "dispatch_target_role": "GERENTE_POSTO",
+            "dispatch_message": (
+                f"Olá {station.manager_name or 'Gerente'}, identificamos atraso preventivo na rotina de backup local do {station.name} "
+                "e já estamos regularizando remotamente."
+            ),
+        }
+
+    if "desvio de relógio" in lower_logs or "ntp" in lower_logs or "horário atrasado" in lower_logs:
+        return {
+            "title": "Desvio Crítico de Relógio no Caixa (Risco de Rejeição NFC-e SEFAZ-CE)",
+            "layer": "NUVEM_FISCAL",
+            "severity": "CRITICAL",
+            "responsible_party": "REPRESENTANTE",
+            "can_resolve_remotely": True,
+            "requires_onsite": False,
+            "root_cause": (
+                "O relógio do Windows divergiu em mais de 4 minutos da Hora Oficial de Brasília (NTP.br). "
+                "Acima de 5 minutos, a SEFAZ-CE rejeita 100% das emissões de NFC-e (possível bateria CMOS fraca na placa-mãe)."
+            ),
+            "recommended_action": (
+                "Autorizar a ressincronização imediata do relógio via comando 'sync_windows_clock' (w32tm /resync) e orientar o TI do posto a revisar a bateria CMOS."
+            ),
+            "safe_remote_command": "sync_windows_clock",
+            "safe_remote_target": "w32tm",
+            "dispatch_target_role": "TI_POSTO" if station.has_local_it else "GERENTE_POSTO",
+            "dispatch_message": (
+                f"Olá {station.manager_name or 'equipe'}, o relógio do servidor/caixa no {station.name} atrasou e já ajustamos remotamente "
+                "para evitar rejeição de notas na SEFAZ-CE. Recomendamos pedir ao técnico de informática para trocar a bateria CR2032 da placa-mãe."
+            ),
+        }
+
+    if "pinpad" in lower_logs and ("mudou de porta" in lower_logs or "port_changed" in lower_logs or "desconectado" in lower_logs):
+        disconnected = "desconectado" in lower_logs or "disconnected" in lower_logs
+        return {
+            "title": "Pinpad USB Desconectado no Caixa" if disconnected else "Pinpad USB Mudou de Porta COM no Windows",
+            "layer": "REDE_LOCAL",
+            "severity": "HIGH",
+            "responsible_party": "TI_POSTO" if disconnected else "REPRESENTANTE",
+            "can_resolve_remotely": not disconnected,
+            "requires_onsite": disconnected,
+            "root_cause": (
+                "O cabo USB do Pinpad sofreu desconexão física no caixa."
+                if disconnected
+                else "O Windows reatribuiu o Pinpad para outra porta COM (ex: após reconectar USB), divergindo do parâmetro configurado no SiTef/TEF."
+            ),
+            "recommended_action": (
+                "Solicitar ao operador/gerente reconectar firmemente o cabo USB do Pinpad na porta traseira do PC."
+                if disconnected
+                else "Reapontar remotamente a nova porta COM detectada na configuração do SiTef/PDV ou atualizar o Sentinela."
+            ),
+            "safe_remote_command": None,
+            "safe_remote_target": None,
+            "dispatch_target_role": "GERENTE_POSTO",
+            "dispatch_message": (
+                f"Olá {station.manager_name or 'Gerente'}, o Pinpad de cartões do {station.name} aparece desconectado da porta USB do caixa. "
+                "Podem verificar se o cabo USB dele esbarrou ou soltou atrás do computador?"
             ),
         }
 

@@ -13,6 +13,13 @@ from agent.collectors.system_apps import (
     restart_remote_access_tool,
     restart_whitelisted_app,
 )
+from agent.collectors.station_sentinel import (
+    check_contingency_xml_folder,
+    check_local_backup_folder,
+    check_ntp_clock_drift,
+    check_usb_pos_peripherals,
+    sync_windows_ntp_clock_safe,
+)
 from agent.collectors.system_health import collect_host_health
 from agent.collectors.windows_services import (
     check_service_status,
@@ -160,6 +167,35 @@ def restart_system_application(app_code: str, approval_token: str) -> str:
 def unlock_remote_access_daemon(tool_name: str, approval_token: str) -> str:
     """Reinicia o serviço do AnyDesk ou RustDesk no PC do posto mediante token de aprovação humana."""
     return restart_remote_access_tool(tool_name=tool_name, approval_token=approval_token, simulate=_ctx.simulate)
+
+
+@mcp.tool()
+def check_station_sentinel() -> Dict[str, Any]:
+    """Executa o Sentinela de Caixa: Backup local do banco, Relógio Oficial NTP.br, XMLs em Contingência e USB/COM Pinpad."""
+    s_cfg = _ctx.config.sentinel
+    return {
+        "backup": check_local_backup_folder(
+            backup_dir=s_cfg.backup_folder,
+            max_age_hours=s_cfg.backup_max_age_hours,
+            simulate=_ctx.simulate,
+        ),
+        "clock": check_ntp_clock_drift(ntp_host=s_cfg.ntp_server, simulate=_ctx.simulate),
+        "contingency": check_contingency_xml_folder(
+            contingency_dir=s_cfg.contingency_xml_folder,
+            simulate=_ctx.simulate,
+        ),
+        "peripherals": check_usb_pos_peripherals(
+            expected_pinpad_port=s_cfg.expected_pinpad_port,
+            expected_printer_name=s_cfg.expected_printer_name,
+            simulate=_ctx.simulate,
+        ),
+    }
+
+
+@mcp.tool()
+def sync_windows_clock(approval_token: str) -> str:
+    """Ressincroniza o relógio do Windows com a Hora Oficial do Brasil (w32tm /resync) mediante aprovação humana."""
+    return sync_windows_ntp_clock_safe(approval_token=approval_token, simulate=_ctx.simulate)
 
 
 if __name__ == "__main__":

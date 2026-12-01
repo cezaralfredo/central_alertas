@@ -15,6 +15,7 @@ from app.models import (
     MonitoredSystemApp,
     Station,
     StationComputer,
+    StationSentinelState,
     UserAccount,
     utcnow,
 )
@@ -308,6 +309,12 @@ def create_default_station_computer_and_apps(session: Session, station: Station)
                 status=compute_cert_status(days_rem),
             )
         )
+
+    existing_sentinel = session.exec(
+        select(StationSentinelState).where(StationSentinelState.station_id == station.id)
+    ).first()
+    if not existing_sentinel:
+        session.add(StationSentinelState(station_id=station.id))
     session.commit()
 
 
@@ -612,6 +619,81 @@ def _seed_extended_modules_if_empty(session: Session) -> None:
                     )
                 )
         session.commit()
+
+    # 5. Seed StationSentinelState per station if missing
+    for st in all_stations:
+        if session.exec(select(StationSentinelState).where(StationSentinelState.station_id == st.id)).first():
+            continue
+        if st.code == "POSTO-BEIRAMAR-02":
+            session.add(
+                StationSentinelState(
+                    station_id=st.id,
+                    backup_folder="C:\\IMEX\\Backups",
+                    latest_backup_file="IMEX_BEIRAMAR_20261129.gbk",
+                    backup_age_hours=41.5,
+                    backup_size_mb=512.4,
+                    backup_status="CRITICAL",
+                    ntp_server="a.st1.ntp.br",
+                    clock_drift_seconds=1.2,
+                    clock_status="OK",
+                    contingency_folder="C:\\IMEX\\NFCe\\Contingencia",
+                    pending_xml_count=8,
+                    oldest_xml_hours=14.2,
+                    contingency_status="WARNING",
+                    pinpad_expected_port="COM3",
+                    pinpad_detected_port="COM3",
+                    pinpad_status="OK",
+                    printer_name="EPSON TM-T20X",
+                    printer_status="OK",
+                )
+            )
+        elif st.code == "POSTO-MESSEJANA-03":
+            session.add(
+                StationSentinelState(
+                    station_id=st.id,
+                    backup_folder="C:\\MetaPosto\\Backups",
+                    latest_backup_file="META_MESSEJANA_DIARIO.fbk",
+                    backup_age_hours=9.4,
+                    backup_size_mb=388.0,
+                    backup_status="OK",
+                    ntp_server="a.st1.ntp.br",
+                    clock_drift_seconds=-285.0,
+                    clock_status="CRITICAL",
+                    contingency_folder="C:\\MetaPosto\\NFCe\\Contingencia",
+                    pending_xml_count=2,
+                    oldest_xml_hours=3.1,
+                    contingency_status="WARNING",
+                    pinpad_expected_port="COM3",
+                    pinpad_detected_port="COM6",
+                    pinpad_status="PORT_CHANGED",
+                    printer_name="BEMATECH MP-4200 TH",
+                    printer_status="OK",
+                )
+            )
+        else:
+            session.add(
+                StationSentinelState(
+                    station_id=st.id,
+                    backup_folder="C:\\IMEX\\Backups",
+                    latest_backup_file=f"BKP_{st.code.replace('-', '_')}.gbk",
+                    backup_age_hours=5.2,
+                    backup_size_mb=425.8,
+                    backup_status="OK",
+                    ntp_server="a.st1.ntp.br",
+                    clock_drift_seconds=0.6,
+                    clock_status="OK",
+                    contingency_folder="C:\\IMEX\\NFCe\\Contingencia",
+                    pending_xml_count=0,
+                    oldest_xml_hours=0.0,
+                    contingency_status="OK",
+                    pinpad_expected_port="COM3",
+                    pinpad_detected_port="COM3",
+                    pinpad_status="OK",
+                    printer_name="EPSON TM-T20X",
+                    printer_status="OK",
+                )
+            )
+    session.commit()
 
 
 def _seed_default_admin(session: Session) -> None:

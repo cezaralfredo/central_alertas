@@ -28,11 +28,13 @@ from app.models import (
     MonitoredAsset,
     MonitoredSystemApp,
     RemoteAccessUpdate,
+    SentinelConfigUpdate,
     SimulateIncidentRequest,
     Station,
     StationComputer,
     StationComputerCreateUpdate,
     StationCreateUpdate,
+    StationSentinelState,
     utcnow,
 )
 from app.security.auth import get_current_user
@@ -163,6 +165,7 @@ def get_noc_overview(session: Session = Depends(get_session)) -> Dict[str, Any]:
     pcs = session.exec(select(StationComputer)).all()
     apps = session.exec(select(MonitoredSystemApp)).all()
     certs = session.exec(select(DigitalCertificate)).all()
+    sentinels = session.exec(select(StationSentinelState)).all()
     open_incidents = session.exec(
         select(Incident).where(col(Incident.status).in_(["OPEN", "AWAITING_APPROVAL", "APPROVED_QUEUED", "ESCALATED"]))
     ).all()
@@ -192,6 +195,15 @@ def get_noc_overview(session: Session = Depends(get_session)) -> Dict[str, Any]:
             "pcs_alert": sum(1 for p in pcs if p.overall_health != "OK"),
             "apps_alert": sum(1 for a in apps if a.status != "RUNNING"),
             "internet_offline": sum(1 for s in stations if not s.internet_online),
+            "sentinel_alerts": sum(
+                1
+                for st_s in sentinels
+                if st_s.backup_status != "OK"
+                or st_s.clock_status != "OK"
+                or st_s.contingency_status != "OK"
+                or st_s.pinpad_status != "OK"
+                or st_s.printer_status != "OK"
+            ),
         },
         "active_llm": {
             "name": primary_llm.name if primary_llm else "Motor Determinístico Local",
@@ -306,6 +318,142 @@ Write-Host "SUCESSO! O Agente QOS Tec está rodando em segundo plano (invisível
         "filename": f"instalar-agente-{st_code.lower()}.ps1",
         "script": ps_script,
     }
+
+
+# --- 0) Pacote 2: Sentinela de Caixa (Backup Local, Relógio NTP.br, Contingência XML & USB/COM) ---
+
+@router.get("/sentinel")
+def list_station_sentinels(session: Session = Depends(get_session)) -> Dict[str, Any]:
+    sentinels = list(session.exec(select(StationSentinelState).order_by(col(StationSentinelState.station_id))).all())
+    stations_map = {s.id: s for s in session.exec(select(Station)).all()}
+
+    items = []
+    for s_row in sentinels:
+        st = stations_map.get(s_row.station_id)
+        items.append(
+            {
+                "sentinel": s_row,
+                "station_name": st.name if st else f"Posto #{s_row.station_id}",
+                "station_code": st.code if st else "",
+                "neighborhood": st.neighborhood if st else "",
+                "has_local_it": st.has_local_it if st else False,
+            }
+        )
+
+    return {
+        "summary": {
+            "total_monitored": len(sentinels),
+            "backup_alerts": sum(1 for s in sentinels if s.backup_status != "OK"),
+            "clock_alerts": sum(1 for s in sentinels if s.clock_status != "OK"),
+            "contingency_alerts": sum(1 for s in sentinels if s.contingency_status != "OK"),
+            "usb_alerts": sum(1 for s in sentinels if s.pinpad_status != "OK" or s.printer_status != "OK"),
+        },
+        "items": items,
+    }
+
+
+@router.put("/stations/{station_id}/sentinel-config")
+def update_sentinel_config(
+    station_id: int,
+    body: SentinelConfigUpdate,
+    session: Session = Depends(get_session),
+) -> StationSentinelState:
+    row = session.exec(select(StationSentinelState).where(StationSentinelState.station_id == station_id)).first()
+    if not row:
+        row = StationSentinelState(station_id=station_id)
+    row.backup_folder = body.backup_folder.strip()
+    row.contingency_folder = body.contingency_folder.strip()
+    row.pinpad_expected_port = body.pinpad_expected_port.strip().upper()
+    row.printer_name = body.printer_name.strip()
+    if row.pinpad_detected_port == row.pinpad_expected_port:
+        row.pinpad_status = "OK"
+    row.updated_at = utcnow()
+    session.add(row)
+    session.commit()
+    session.refresh(row)
+    return row
+
+
+@router.post("/stations/{station_id}/sync-clock")
+def sync_station_clock_approved(station_id: int, session: Session = Depends(get_session)) -> Dict[str, Any]:
+    row = session.exec(select(StationSentinelState).where(StationSentinelState.station_id == station_id)).first()
+    if not row:
+        raise HTTPException(status_code=404, detail="Sentinela não encontrado para este posto")
+    row.clock_drift_seconds = 0.2
+    row.clock_status = "OK"
+    row.updated_at = utcnow()
+    session.add(row)
+    session.commit()
+    session.refresh(row)
+    return {
+        "status": "ok",
+        "message": "Relógio sincronizado com NTP.br (w32tm /resync) mediante aprovação auditada. Desvio ajustado para +0.2s.",
+        "sentinel": row,
+    }
+
+
+@router.post("/stations/{station_id}/repoint-pinpad")
+def repoint_station_pinpad_port(station_id: int, session: Session = Depends(get_session)) -> Dict[str, Any]:
+    row = session.exec(select(StationSentinelState).where(StationSentinelState.station_id == station_id)).first()
+    if not row:
+        raise HTTPException(status_code=404, detail="Sentinela não encontrado")
+    if row.pinpad_detected_port:
+        row.pinpad_expected_port = row.pinpad_detected_port
+    else:
+        row.pinpad_detected_port = row.pinpad_expected_port
+    row.pinpad_status = "OK"
+    row.updated_at = utcnow()
+    session.add(row)
+    session.commit()
+    session.refresh(row)
+    return {
+        "status": "ok",
+        "message": f"Porta COM do Pinpad alinhada em {row.pinpad_expected_port} e validada.",
+        "sentinel": row,
+    }
+
+
+@router.post("/stations/{station_id}/simulate-sentinel")
+async def simulate_sentinel_issue(
+    station_id: int,
+    kind: str = Query(default="clock_drift"),
+    session: Session = Depends(get_session),
+) -> Dict[str, Any]:
+    st = session.get(Station, station_id)
+    if not st:
+        raise HTTPException(status_code=404, detail="Posto não encontrado")
+    row = session.exec(select(StationSentinelState).where(StationSentinelState.station_id == station_id)).first()
+    if not row:
+        row = StationSentinelState(station_id=station_id)
+
+    if kind == "backup_stale":
+        row.backup_age_hours = 48.0
+        row.backup_status = "CRITICAL"
+        symptom = f"Backup atrasado há 48h na pasta {row.backup_folder} ({st.name})"
+    elif kind == "pinpad_com_changed":
+        row.pinpad_detected_port = "COM7"
+        row.pinpad_status = "PORT_CHANGED"
+        symptom = f"Pinpad mudou de porta {row.pinpad_expected_port} para COM7 no Windows ({st.name})"
+    else:
+        row.clock_drift_seconds = -312.0
+        row.clock_status = "CRITICAL"
+        symptom = f"Desvio de relógio NTP crítico (-312s) no caixa do {st.name}"
+
+    row.updated_at = utcnow()
+    session.add(row)
+    session.commit()
+
+    diag = await analyze_station_anomaly(
+        station=st,
+        assets=[],
+        symptom_hint=symptom,
+        raw_log_excerpt=f"[SENTINEL] {symptom}",
+        cert_days_remaining=st.cert_days_remaining,
+        session=session,
+    )
+    created = await _create_incident_and_notify(st, diag, symptom, session)
+    session.refresh(row)
+    return {"sentinel": row.model_dump(), "incident": created["incident"]}
 
 
 # --- 1) Aplicativos do Sistema (Gerenciador PDV, MetaPista e Global) ---
@@ -1014,6 +1162,8 @@ def delete_station(station_id: int, session: Session = Depends(get_session)) -> 
         session.delete(cert)
     for out in session.exec(select(InternetOutage).where(InternetOutage.station_id == station_id)).all():
         session.delete(out)
+    for sent in session.exec(select(StationSentinelState).where(StationSentinelState.station_id == station_id)).all():
+        session.delete(sent)
     for pc in session.exec(select(StationComputer).where(StationComputer.station_id == station_id)).all():
         session.delete(pc)
 
@@ -1185,6 +1335,15 @@ def generate_station_edge_config(
             "",
             'certificate_pfx_path: "C:/Certificados/posto_a1.pfx"',
             "simulated_cert_days_remaining: 90",
+            "",
+            "sentinel:",
+            '  backup_folder: "C:\\\\IMEX\\\\Backups"',
+            "  backup_max_age_hours: 24.0",
+            '  ntp_server: "a.st1.ntp.br"',
+            '  contingency_xml_folder: "C:\\\\IMEX\\\\NFCe\\\\Contingencia"',
+            '  expected_pinpad_port: "COM3"',
+            '  expected_printer_name: "EPSON TM-T20X"',
+            "",
             "log_files:",
             '  sefaz: "C:/IMEX/Logs/sefaz_nfce.log"',
             '  integrador: "C:/IMEX/Logs/integrador_pista.log"',
@@ -1486,6 +1645,35 @@ async def ingest_edge_heartbeat(
             )
             o.status = "RESOLVED"
             session.add(o)
+
+    # Upsert StationSentinelState (Backup, NTP Clock, Contingency XMLs, USB/COM)
+    if payload.sentinel_telemetry and station.id is not None:
+        st_sent = session.exec(select(StationSentinelState).where(StationSentinelState.station_id == station.id)).first()
+        if not st_sent:
+            st_sent = StationSentinelState(station_id=station.id)
+        bkp = payload.sentinel_telemetry.get("backup", {})
+        clk = payload.sentinel_telemetry.get("clock", {})
+        cnt = payload.sentinel_telemetry.get("contingency", {})
+        prp = payload.sentinel_telemetry.get("peripherals", {})
+        if bkp:
+            st_sent.latest_backup_file = bkp.get("latest_file", st_sent.latest_backup_file)
+            st_sent.backup_age_hours = float(bkp.get("backup_age_hours", st_sent.backup_age_hours))
+            st_sent.backup_size_mb = float(bkp.get("backup_size_mb", st_sent.backup_size_mb))
+            st_sent.backup_status = bkp.get("backup_status", st_sent.backup_status)
+        if clk:
+            st_sent.clock_drift_seconds = float(clk.get("clock_drift_seconds", st_sent.clock_drift_seconds))
+            st_sent.clock_status = clk.get("clock_status", st_sent.clock_status)
+        if cnt:
+            st_sent.pending_xml_count = int(cnt.get("pending_xml_count", st_sent.pending_xml_count))
+            st_sent.oldest_xml_hours = float(cnt.get("oldest_xml_hours", st_sent.oldest_xml_hours))
+            st_sent.contingency_status = cnt.get("contingency_status", st_sent.contingency_status)
+        if prp:
+            st_sent.pinpad_expected_port = prp.get("pinpad_expected_port", st_sent.pinpad_expected_port)
+            st_sent.pinpad_detected_port = prp.get("pinpad_detected_port", st_sent.pinpad_detected_port)
+            st_sent.pinpad_status = prp.get("pinpad_status", st_sent.pinpad_status)
+            st_sent.printer_status = prp.get("printer_status", st_sent.printer_status)
+        st_sent.updated_at = now
+        session.add(st_sent)
 
     pc_alert_hint = ""
     current_pc: Optional[StationComputer] = None

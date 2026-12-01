@@ -34,6 +34,15 @@ class RemoteAccessConfig(BaseModel):
     monitor_rustdesk: bool = True
 
 
+class SentinelConfig(BaseModel):
+    backup_folder: str = "C:\\IMEX\\Backups"
+    backup_max_age_hours: float = 24.0
+    contingency_xml_folder: str = "C:\\IMEX\\NFCe\\Contingencia"
+    ntp_server: str = "a.st1.ntp.br"
+    expected_pinpad_port: str = "COM3"
+    expected_printer_name: str = "EPSON"
+
+
 class EdgeAgentConfig(BaseModel):
     station_code: str = "POSTO-ALDEOTA-01"
     station_name: str = "Posto Aldeota Matriz"
@@ -51,6 +60,7 @@ class EdgeAgentConfig(BaseModel):
     monitored_services: List[MonitoredServiceTarget] = Field(default_factory=list)
     monitored_apps: List[MonitoredAppTarget] = Field(default_factory=list)
     remote_access: RemoteAccessConfig = Field(default_factory=RemoteAccessConfig)
+    sentinel: SentinelConfig = Field(default_factory=SentinelConfig)
     allowed_restart_services: List[str] = Field(default_factory=list)
     certificate_pfx_path: str = ""
     simulated_cert_days_remaining: int = 42
