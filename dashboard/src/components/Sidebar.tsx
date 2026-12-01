@@ -19,6 +19,7 @@ import {
   LaptopMinimal,
   LogOut,
   Menu,
+  MessageCircle,
   Monitor,
   Moon,
   Radio,
@@ -144,6 +145,13 @@ export function Sidebar() {
           badge: 0,
           badgeStyle: "",
         },
+        {
+          href: "/whatsapp",
+          label: "WhatsApp & Alertas",
+          icon: MessageCircle,
+          badge: 0,
+          badgeStyle: "",
+        },
       ],
     },
     {
@@ -198,7 +206,7 @@ export function Sidebar() {
     },
   ];
 
-  if (pathname === "/login") {
+  if (pathname === "/login" || pathname.startsWith("/aprovar")) {
     return null;
   }
 

@@ -27,6 +27,7 @@ from app.models import (
     MonitoredAppCreateUpdate,
     MonitoredAsset,
     MonitoredSystemApp,
+    PublicApprovalDecisionRequest,
     RemoteAccessUpdate,
     SentinelConfigUpdate,
     SimulateIncidentRequest,
@@ -35,6 +36,10 @@ from app.models import (
     StationComputerCreateUpdate,
     StationCreateUpdate,
     StationSentinelState,
+    WhatsAppConfig,
+    WhatsAppConfigUpdate,
+    WhatsAppDispatchLog,
+    WhatsAppManualSendRequest,
     utcnow,
 )
 from app.security.auth import get_current_user
@@ -46,6 +51,13 @@ from app.services.seed import (
 )
 from app.services.telegram_bot import telegram_service
 from app.services.watchdog import evaluate_silent_stations, get_watchdog_status
+from app.services.whatsapp_dispatcher import (
+    WHATSAPP_GATEWAY_PRESETS,
+    format_certificate_whatsapp_alert,
+    get_or_create_whatsapp_config,
+    notify_incident_via_whatsapp,
+    send_whatsapp_message,
+)
 
 
 router = APIRouter(prefix="/api/v1", dependencies=[Depends(get_current_user)])
@@ -153,6 +165,10 @@ async def _create_incident_and_notify(
         session.refresh(station)
 
     await telegram_service.send_incident_alert(station, incident, approval)
+    await notify_incident_via_whatsapp(session, station, incident, approval)
+    session.refresh(incident)
+    if approval:
+        session.refresh(approval)
     return {
         "incident": incident.model_dump(),
         "approval": approval.model_dump() if approval else None,
@@ -1553,6 +1569,15 @@ def execute_approved_action_simulated(approval_id: int, session: Session = Depen
                 app_rec.cpu_percent = 2.0
                 app_rec.updated_at = now
                 session.add(app_rec)
+        if approval.command_name == "sync_windows_clock":
+            sent_row = session.exec(
+                select(StationSentinelState).where(StationSentinelState.station_id == station.id)
+            ).first()
+            if sent_row:
+                sent_row.clock_drift_seconds = 0.2
+                sent_row.clock_status = "OK"
+                sent_row.updated_at = now
+                session.add(sent_row)
         _recompute_station_statuses(station, session)
 
     session.commit()
@@ -2312,3 +2337,307 @@ async def test_llm_config_endpoint(config_id: int, session: Session = Depends(ge
         raise HTTPException(status_code=404, detail="Configuração de LLM não encontrada")
     ok, msg = await llm_router.test_config(cfg, session=session)
     return {"ok": ok, "message": msg, "status": cfg.last_test_status}
+
+
+# --- Pacote 3: Central WhatsApp (Evolution API / WAHA / Webhook) & Aprovação Mobile 1-Clique ---
+
+@router.get("/whatsapp")
+def get_whatsapp_hub(session: Session = Depends(get_session)) -> Dict[str, Any]:
+    cfg = get_or_create_whatsapp_config(session)
+    cfg_dict = cfg.model_dump()
+    raw_key = cfg_dict.get("api_key") or ""
+    cfg_dict["has_api_key"] = bool(raw_key)
+    cfg_dict["api_key"] = f"{raw_key[:5]}...{raw_key[-4:]}" if len(raw_key) > 9 else ("***" if raw_key else "")
+
+    logs = list(
+        session.exec(select(WhatsAppDispatchLog).order_by(col(WhatsAppDispatchLog.created_at).desc()).limit(50)).all()
+    )
+    stations_map = {s.id: s for s in session.exec(select(Station)).all()}
+    enriched_logs = []
+    for lg in logs:
+        st = stations_map.get(lg.station_id) if lg.station_id else None
+        enriched_logs.append(
+            {
+                "log": lg,
+                "station_name": st.name if st else "Geral / Sistema",
+            }
+        )
+
+    open_incidents = list(
+        session.exec(
+            select(Incident)
+            .where(col(Incident.status).in_(["OPEN", "AWAITING_APPROVAL", "ESCALATED"]))
+            .order_by(col(Incident.created_at).desc())
+            .limit(12)
+        ).all()
+    )
+    quick_incidents = []
+    for inc in open_incidents:
+        st = stations_map.get(inc.station_id)
+        quick_incidents.append(
+            {
+                "incident": inc,
+                "station_name": st.name if st else f"Posto #{inc.station_id}",
+                "manager_phone": st.manager_phone if st else "",
+            }
+        )
+
+    expiring_certs = []
+    for cert in session.exec(select(DigitalCertificate).order_by(col(DigitalCertificate.days_remaining))).all():
+        if cert.days_remaining <= 35:
+            st = stations_map.get(cert.station_id)
+            expiring_certs.append(
+                {
+                    "certificate": cert,
+                    "station_name": st.name if st else f"Posto #{cert.station_id}",
+                    "manager_phone": st.manager_phone if st else "",
+                }
+            )
+
+    return {
+        "config": cfg_dict,
+        "presets": WHATSAPP_GATEWAY_PRESETS,
+        "summary": {
+            "total_dispatched": len(logs),
+            "sent_live": sum(1 for l in logs if l.delivery_status == "SENT"),
+            "simulated": sum(1 for l in logs if l.delivery_status == "SIMULATED"),
+            "failed": sum(1 for l in logs if l.delivery_status == "FAILED"),
+        },
+        "quick_incidents": quick_incidents,
+        "expiring_certificates": expiring_certs,
+        "logs": enriched_logs,
+    }
+
+
+@router.put("/whatsapp/config")
+def update_whatsapp_config_endpoint(
+    body: WhatsAppConfigUpdate,
+    session: Session = Depends(get_session),
+) -> Dict[str, Any]:
+    cfg = get_or_create_whatsapp_config(session)
+    cfg.provider_type = body.provider_type.strip().upper()
+    cfg.base_url = body.base_url.strip()
+    cfg.instance_name = body.instance_name.strip() or "qos_noc_fortaleza"
+    if body.api_key and "..." not in body.api_key and body.api_key != "***":
+        cfg.api_key = body.api_key.strip()
+    cfg.representative_phone = body.representative_phone.strip()
+    cfg.public_dashboard_url = body.public_dashboard_url.strip().rstrip("/") or "https://alerta.anauedesign.com.br"
+    cfg.enabled = body.enabled
+    cfg.notify_critical_incidents = body.notify_critical_incidents
+    cfg.auto_dispatch_manager = body.auto_dispatch_manager
+    cfg.notify_expiring_certificates = body.notify_expiring_certificates
+    cfg.include_approval_link = body.include_approval_link
+    cfg.updated_at = utcnow()
+    session.add(cfg)
+    session.commit()
+    session.refresh(cfg)
+    return {"status": "updated", "provider_type": cfg.provider_type}
+
+
+@router.post("/whatsapp/test")
+async def test_whatsapp_dispatch(
+    body: WhatsAppManualSendRequest,
+    session: Session = Depends(get_session),
+) -> Dict[str, Any]:
+    cfg = get_or_create_whatsapp_config(session)
+    dest = body.phone.strip() or cfg.representative_phone
+    msg = body.custom_message.strip() or (
+        "✅ *Teste de Conectividade QOS Tec NOC (Fortaleza - CE)*\n\n"
+        f"Gateway ativo: *{cfg.provider_type}*\n"
+        "Os alertas proativos de bombas, SEFAZ, certificados e links de aprovação 1-clique estão operacionais!"
+    )
+    ok, detail, log_row = await send_whatsapp_message(
+        session=session,
+        cfg=cfg,
+        phone=dest,
+        text=msg,
+        recipient_role="TESTE",
+    )
+    cfg.last_test_status = "OK" if ok else "ERROR"
+    cfg.last_test_message = detail
+    cfg.updated_at = utcnow()
+    session.add(cfg)
+    session.commit()
+    session.refresh(log_row)
+    return {"ok": ok, "message": detail, "log": log_row.model_dump()}
+
+
+@router.post("/whatsapp/dispatch-incident/{incident_id}")
+async def manual_dispatch_incident_whatsapp(
+    incident_id: int,
+    body: WhatsAppManualSendRequest,
+    session: Session = Depends(get_session),
+) -> Dict[str, Any]:
+    inc = session.get(Incident, incident_id)
+    if not inc:
+        raise HTTPException(status_code=404, detail="Incidente não encontrado")
+    st = session.get(Station, inc.station_id)
+    cfg = get_or_create_whatsapp_config(session)
+    approval = session.exec(select(ActionApproval).where(ActionApproval.incident_id == inc.id)).first()
+
+    dest = body.phone.strip() or (st.manager_phone if st and st.manager_phone else cfg.representative_phone)
+    pub_url = (cfg.public_dashboard_url or "https://alerta.anauedesign.com.br").rstrip("/")
+    app_url = f"{pub_url}/aprovar/{approval.approval_token}" if (approval and approval.status == "PENDING") else ""
+
+    text = body.custom_message.strip() or (
+        inc.dispatch_message
+        if inc.dispatch_message
+        else f"🚨 *Alerta QOS Tec ({st.name if st else 'Posto'})*: {inc.title}\n\n{inc.recommended_action}"
+    )
+    if app_url and app_url not in text:
+        text = f"{text}\n\n👉 *Aprovar Ação Remota em 1 Clique:*\n{app_url}"
+
+    ok, detail, log_row = await send_whatsapp_message(
+        session=session,
+        cfg=cfg,
+        phone=dest,
+        text=text,
+        recipient_role=inc.dispatch_target_role or "GERENTE_POSTO",
+        station_id=inc.station_id,
+        incident_id=inc.id,
+        approval_url=app_url,
+    )
+    return {"ok": ok, "message": detail, "log": log_row.model_dump()}
+
+
+@router.post("/whatsapp/send-certificate/{cert_id}")
+async def send_certificate_whatsapp_alert(
+    cert_id: int,
+    body: WhatsAppManualSendRequest,
+    session: Session = Depends(get_session),
+) -> Dict[str, Any]:
+    cert = session.get(DigitalCertificate, cert_id)
+    if not cert:
+        raise HTTPException(status_code=404, detail="Certificado não encontrado")
+    st = session.get(Station, cert.station_id)
+    cfg = get_or_create_whatsapp_config(session)
+    dest = body.phone.strip() or (st.manager_phone if st and st.manager_phone else cfg.representative_phone)
+    text = body.custom_message.strip() or format_certificate_whatsapp_alert(
+        station_name=st.name if st else f"Posto #{cert.station_id}",
+        cert=cert,
+    )
+    ok, detail, log_row = await send_whatsapp_message(
+        session=session,
+        cfg=cfg,
+        phone=dest,
+        text=text,
+        recipient_role="CONTADOR_GERENTE",
+        station_id=cert.station_id,
+    )
+    return {"ok": ok, "message": detail, "log": log_row.model_dump()}
+
+
+# --- Rotas Mobile Públicas Autenticadas por Token Criptográfico Único (WhatsApp 1-Clique) ---
+
+@edge_router.get("/public-approvals/{token}")
+def get_public_approval_by_token(token: str, session: Session = Depends(get_session)) -> Dict[str, Any]:
+    approval = session.exec(select(ActionApproval).where(ActionApproval.approval_token == token)).first()
+    if not approval:
+        raise HTTPException(status_code=404, detail="Link de aprovação inválido ou expirado.")
+    incident = session.get(Incident, approval.incident_id)
+    station = session.get(Station, approval.station_id)
+    return {
+        "approval": {
+            "id": approval.id,
+            "command_name": approval.command_name,
+            "target_name": approval.target_name,
+            "status": approval.status,
+            "decided_by": approval.decided_by,
+            "execution_output": approval.execution_output,
+            "created_at": approval.created_at,
+            "executed_at": approval.executed_at,
+        },
+        "station": {
+            "name": station.name if station else f"Posto #{approval.station_id}",
+            "neighborhood": station.neighborhood if station else "",
+            "city": station.city if station else "Fortaleza",
+            "erp_system": station.erp_system if station else "",
+        },
+        "incident": {
+            "title": incident.title if incident else "Ação Assistida",
+            "severity": incident.severity if incident else "HIGH",
+            "layer": incident.layer if incident else "REDE_LOCAL",
+            "root_cause": incident.root_cause if incident else "",
+            "recommended_action": incident.recommended_action if incident else "",
+            "status": incident.status if incident else "",
+        },
+    }
+
+
+@edge_router.post("/public-approvals/{token}/decide")
+def decide_public_approval_by_token(
+    token: str,
+    body: PublicApprovalDecisionRequest,
+    session: Session = Depends(get_session),
+) -> Dict[str, Any]:
+    approval = session.exec(select(ActionApproval).where(ActionApproval.approval_token == token)).first()
+    if not approval:
+        raise HTTPException(status_code=404, detail="Token de aprovação inválido.")
+    if approval.status not in ("PENDING", "APPROVED"):
+        raise HTTPException(status_code=400, detail=f"Esta solicitação já foi processada ({approval.status}).")
+
+    now = utcnow()
+    action_upper = body.action.strip().upper()
+    incident = session.get(Incident, approval.incident_id)
+    station = session.get(Station, approval.station_id)
+
+    if action_upper == "REJECT":
+        approval.status = "REJECTED"
+        approval.decided_by = body.decided_by.strip() or "Representante (WhatsApp Mobile)"
+        approval.channel = "WHATSAPP_MOBILE"
+        approval.decided_at = now
+        approval.execution_output = "Execução remota rejeitada manualmente pelo representante via link móvel."
+        session.add(approval)
+        if incident:
+            incident.status = "OPEN"
+            session.add(incident)
+        session.commit()
+        session.refresh(approval)
+        return {"status": "rejected", "approval": approval.model_dump()}
+
+    # APPROVE_AND_EXECUTE
+    approval.status = "EXECUTED"
+    approval.decided_by = body.decided_by.strip() or "Representante (WhatsApp 1-Clique)"
+    approval.channel = "WHATSAPP_MOBILE"
+    approval.decided_at = now
+    approval.executed_at = now
+    approval.execution_output = (
+        f"[OK via WhatsApp 1-Clique] Comando '{approval.command_name}' executado com sucesso em "
+        f"'{approval.target_name}'. Serviço/módulo validado pelo Agente Local."
+    )
+    session.add(approval)
+
+    if incident:
+        incident.status = "RESOLVED"
+        incident.resolved_at = now
+        session.add(incident)
+
+    if station:
+        for asset in session.exec(select(MonitoredAsset).where(MonitoredAsset.station_id == station.id)).all():
+            if asset.target == approval.target_name:
+                asset.status = "OK"
+                asset.details = "Running (Aprovado via WhatsApp 1-Clique)"
+                asset.updated_at = now
+                session.add(asset)
+        for app_rec in session.exec(select(MonitoredSystemApp).where(MonitoredSystemApp.station_id == station.id)).all():
+            if app_rec.app_code == approval.target_name or app_rec.exe_name == approval.target_name:
+                app_rec.status = "RUNNING"
+                app_rec.pid = 4920
+                app_rec.cpu_percent = 1.9
+                app_rec.updated_at = now
+                session.add(app_rec)
+        if approval.command_name == "sync_windows_clock":
+            sent_row = session.exec(
+                select(StationSentinelState).where(StationSentinelState.station_id == station.id)
+            ).first()
+            if sent_row:
+                sent_row.clock_drift_seconds = 0.2
+                sent_row.clock_status = "OK"
+                sent_row.updated_at = now
+                session.add(sent_row)
+        _recompute_station_statuses(station, session)
+
+    session.commit()
+    session.refresh(approval)
+    return {"status": "executed", "approval": approval.model_dump()}
+

@@ -17,6 +17,8 @@ from app.models import (
     StationComputer,
     StationSentinelState,
     UserAccount,
+    WhatsAppConfig,
+    WhatsAppDispatchLog,
     utcnow,
 )
 from app.security.auth import hash_password
@@ -694,6 +696,51 @@ def _seed_extended_modules_if_empty(session: Session) -> None:
                 )
             )
     session.commit()
+
+    # 6. Seed WhatsAppConfig and sample dispatch logs if empty
+    if not session.exec(select(WhatsAppConfig)).first():
+        session.add(
+            WhatsAppConfig(
+                provider_type="SIMULATED_LOG",
+                base_url="http://evolution_api:8080",
+                instance_name="qos_noc_fortaleza",
+                representative_phone="5585999990000",
+                public_dashboard_url="https://alerta.anauedesign.com.br",
+                enabled=True,
+                notify_critical_incidents=True,
+                auto_dispatch_manager=False,
+                notify_expiring_certificates=True,
+                include_approval_link=True,
+            )
+        )
+        session.commit()
+
+    if not session.exec(select(WhatsAppDispatchLog)).first() and all_stations:
+        first_inc = session.exec(select(Incident)).first()
+        first_app = session.exec(select(ActionApproval)).first()
+        app_url = (
+            f"https://alerta.anauedesign.com.br/aprovar/{first_app.approval_token}"
+            if first_app
+            else ""
+        )
+        st_ref = all_stations[1] if len(all_stations) > 1 else all_stations[0]
+        session.add(
+            WhatsAppDispatchLog(
+                station_id=st_ref.id,
+                incident_id=first_inc.id if first_inc else None,
+                recipient_role="REPRESENTANTE",
+                recipient_phone="5585999990000",
+                provider_used="SIMULATED_LOG",
+                message_preview=(
+                    f"🚨 *NOC QOS TEC — {st_ref.name}*\n"
+                    "Serviço integrador parado ou anomalia detectada. "
+                    "Clique no link seguro para aprovar/executar remotamente em 1 clique."
+                ),
+                delivery_status="SIMULATED",
+                approval_url=app_url,
+            )
+        )
+        session.commit()
 
 
 def _seed_default_admin(session: Session) -> None:

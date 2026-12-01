@@ -347,6 +347,52 @@ def test_station_sentinel_backup_clock_and_usb(client: TestClient):
     assert repointed.json()["sentinel"]["pinpad_status"] == "OK"
 
 
+def test_whatsapp_dispatch_and_public_mobile_one_click_approval(client: TestClient):
+    hub = client.get("/api/v1/whatsapp").json()
+    assert hub["config"]["provider_type"] == "SIMULATED_LOG"
+    assert "EVOLUTION_API" in hub["presets"]
+    assert "WAHA" in hub["presets"]
+
+    # Send test message
+    tst = client.post("/api/v1/whatsapp/test", json={"phone": "(85) 99988-7766"})
+    assert tst.status_code == 200
+    assert tst.json()["ok"] is True
+    assert tst.json()["log"]["recipient_phone"] == "5585999887766"
+
+    # Trigger simulated incident that creates a pending ActionApproval + WhatsApp 1-click link
+    stations = client.get("/api/v1/stations").json()
+    st_id = stations[0]["id"]
+    sim = client.post(f"/api/v1/stations/{st_id}/simulate-sentinel?kind=clock_drift").json()
+    inc_id = sim["incident"]["id"]
+
+    hub_after = client.get("/api/v1/whatsapp").json()
+    latest_log = next(
+        l["log"] for l in hub_after["logs"] if l["log"]["incident_id"] == inc_id and l["log"]["approval_url"]
+    )
+    token = latest_log["approval_url"].split("/aprovar/")[1]
+
+    # Public mobile token inspection & 1-click execution (even without JWT header)
+    pub_get = client.get(f"/api/v1/public-approvals/{token}", headers={"Authorization": ""})
+    assert pub_get.status_code == 200
+    assert pub_get.json()["approval"]["command_name"] == "sync_windows_clock"
+
+    pub_exec = client.post(
+        f"/api/v1/public-approvals/{token}/decide",
+        json={"action": "APPROVE_AND_EXECUTE", "decided_by": "Representante Celular"},
+        headers={"Authorization": ""},
+    )
+    assert pub_exec.status_code == 200
+    assert pub_exec.json()["approval"]["status"] == "EXECUTED"
+
+    # Send certificate renewal alert via WhatsApp hub
+    certs = client.get("/api/v1/certificates").json()
+    cert_id = certs["items"][0]["certificate"]["id"]
+    cert_send = client.post(f"/api/v1/whatsapp/send-certificate/{cert_id}", json={})
+    assert cert_send.status_code == 200
+    assert cert_send.json()["ok"] is True
+
+
+
 
 
 

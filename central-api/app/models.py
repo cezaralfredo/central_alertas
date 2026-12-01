@@ -234,6 +234,38 @@ class UserAccount(SQLModel, table=True):
     created_at: datetime = Field(default_factory=utcnow)
 
 
+class WhatsAppConfig(SQLModel, table=True):
+    id: Optional[int] = Field(default=None, primary_key=True)
+    provider_type: str = "SIMULATED_LOG"  # EVOLUTION_API | WAHA | GENERIC_WEBHOOK | SIMULATED_LOG
+    base_url: str = "http://evolution_api:8080"
+    instance_name: str = "qos_noc_fortaleza"
+    api_key: str = ""
+    representative_phone: str = "5585999990000"
+    public_dashboard_url: str = "https://alerta.anauedesign.com.br"
+    enabled: bool = True
+    notify_critical_incidents: bool = True
+    auto_dispatch_manager: bool = False
+    notify_expiring_certificates: bool = True
+    include_approval_link: bool = True
+    last_test_status: str = "READY_SIMULATED"
+    last_test_message: str = "Auditoria local ativa. Conecte Evolution API, WAHA ou Webhook quando desejar envio real."
+    updated_at: datetime = Field(default_factory=utcnow)
+
+
+class WhatsAppDispatchLog(SQLModel, table=True):
+    id: Optional[int] = Field(default=None, primary_key=True)
+    station_id: Optional[int] = Field(default=None, index=True)
+    incident_id: Optional[int] = Field(default=None, index=True)
+    recipient_role: str = "REPRESENTANTE"
+    recipient_phone: str = ""
+    provider_used: str = "SIMULATED_LOG"
+    message_preview: str = ""
+    delivery_status: str = "SIMULATED"  # SENT | SIMULATED | FAILED
+    error_detail: str = ""
+    approval_url: str = ""
+    created_at: datetime = Field(default_factory=utcnow)
+
+
 class LoginRequest(SQLModel):
     username: str
     password: str
@@ -328,6 +360,30 @@ class SentinelConfigUpdate(SQLModel):
     contingency_folder: str = "C:\\IMEX\\NFCe\\Contingencia"
     pinpad_expected_port: str = "COM3"
     printer_name: str = "EPSON TM-T20X"
+
+
+class WhatsAppConfigUpdate(SQLModel):
+    provider_type: str = "SIMULATED_LOG"
+    base_url: str = "http://evolution_api:8080"
+    instance_name: str = "qos_noc_fortaleza"
+    api_key: str = ""
+    representative_phone: str = "5585999990000"
+    public_dashboard_url: str = "https://alerta.anauedesign.com.br"
+    enabled: bool = True
+    notify_critical_incidents: bool = True
+    auto_dispatch_manager: bool = False
+    notify_expiring_certificates: bool = True
+    include_approval_link: bool = True
+
+
+class WhatsAppManualSendRequest(SQLModel):
+    phone: str = ""
+    custom_message: str = ""
+
+
+class PublicApprovalDecisionRequest(SQLModel):
+    action: str = "APPROVE_AND_EXECUTE"  # APPROVE_AND_EXECUTE | REJECT
+    decided_by: str = "Representante (WhatsApp 1-Clique)"
 
 
 class PCTelemetryPayload(SQLModel):
