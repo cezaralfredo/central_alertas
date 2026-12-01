@@ -24,6 +24,7 @@ import {
   Monitor,
   Moon,
   Radio,
+  Scale,
   ShieldAlert,
   ShieldCheck,
   Sun,
@@ -68,6 +69,12 @@ export function Sidebar() {
       setTheme("light");
       document.documentElement.classList.add("theme-light");
     }
+
+    const handleEsc = (e: KeyboardEvent) => {
+      if (e.key === "Escape") setMobileOpen(false);
+    };
+    window.addEventListener("keydown", handleEsc);
+    return () => window.removeEventListener("keydown", handleEsc);
   }, []);
 
   const toggleCollapsed = () => {
@@ -201,6 +208,7 @@ export function Sidebar() {
     {
       title: "Sistema & Apoio",
       items: [
+        { href: "/conformidade", label: "Conformidade Meta & LGPD", icon: Scale, badge: 0, badgeStyle: "" },
         { href: "/usuarios", label: "Segurança & Watchdog", icon: Users, badge: 0, badgeStyle: "" },
         { href: "/settings/llm", label: "Provedores IA (LLMs)", icon: Cpu, badge: 0, badgeStyle: "" },
         { href: "/guia", label: "Guia Visual / PDF", icon: FileText, badge: 0, badgeStyle: "" },
@@ -279,6 +287,7 @@ export function Sidebar() {
             onClick={toggleTheme}
             className="p-2 rounded-lg bg-slate-800 text-slate-200 hover:text-white"
             title={theme === "dark" ? "Mudar para Fundo Claro" : "Mudar para Fundo Escuro"}
+            aria-label={theme === "dark" ? "Mudar para Fundo Claro" : "Mudar para Fundo Escuro"}
           >
             {theme === "dark" ? <Sun className="h-4 w-4 text-amber-400" /> : <Moon className="h-4 w-4 text-slate-300" />}
           </button>
@@ -302,7 +311,11 @@ export function Sidebar() {
                 <ShieldCheck className="h-5 w-5 text-emerald-400" />
                 <span className="font-bold text-sm text-white">QOS TEC • MENU</span>
               </div>
-              <button onClick={() => setMobileOpen(false)} className="p-1.5 text-slate-400 hover:text-white">
+              <button
+                onClick={() => setMobileOpen(false)}
+                aria-label="Fechar menu"
+                className="p-1.5 text-slate-400 hover:text-white"
+              >
                 <X className="h-5 w-5" />
               </button>
             </div>
@@ -356,6 +369,7 @@ export function Sidebar() {
           <button
             onClick={toggleCollapsed}
             title={collapsed ? "Expandir menu lateral" : "Recolher menu lateral"}
+            aria-label={collapsed ? "Expandir menu lateral" : "Recolher menu lateral"}
             className="p-1.5 rounded-lg hover:bg-slate-800 text-slate-400 hover:text-white shrink-0"
           >
             {collapsed ? <ChevronRight className="h-4 w-4" /> : <ChevronLeft className="h-4 w-4" />}

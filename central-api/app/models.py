@@ -297,6 +297,36 @@ class JevInteractionLog(SQLModel, table=True):
     created_at: datetime = Field(default_factory=utcnow)
 
 
+class CompanyComplianceConfig(SQLModel, table=True):
+    id: Optional[int] = Field(default=None, primary_key=True)
+    legal_name: str = "QOS Tecnologia e Automação Comercial Ltda."
+    trade_name: str = "QOS Tec • Automação & NOC para Postos"
+    cnpj: str = "00.000.000/0001-00 (Atualize no Painel de Conformidade)"
+    address: str = "Fortaleza - CE, Brasil (Atendimento Técnico Regional)"
+    dpo_name: str = "Encarregado de Proteção de Dados (DPO) — QOS Tec"
+    dpo_email: str = "privacidade@anauedesign.com.br"
+    support_phone: str = "+55 (85) 99999-0000"
+    business_hours: str = "Segunda a Sexta, 08h às 18h (Monitoramento automatizado 24x7)"
+    tracking_scripts_enabled: bool = False
+    meta_pixel_id: str = ""
+    analytics_id: str = ""
+    require_explicit_cookie_optin: bool = True
+    updated_at: datetime = Field(default_factory=utcnow)
+
+
+class LgpdDataRequest(SQLModel, table=True):
+    id: Optional[int] = Field(default=None, primary_key=True)
+    requester_name: str
+    contact_info: str  # Only phone or email needed (Data Minimization)
+    request_type: str = "OPT_OUT_WHATSAPP"  # ACESSO_DADOS | CORRECAO | EXCLUSAO | OPT_OUT_WHATSAPP
+    details: str = ""
+    consent_confirmed: bool = True
+    status: str = "PENDING"  # PENDING | COMPLETED
+    resolution_notes: str = ""
+    created_at: datetime = Field(default_factory=utcnow)
+    resolved_at: Optional[datetime] = None
+
+
 class LoginRequest(SQLModel):
     username: str
     password: str
@@ -436,6 +466,29 @@ class JevSimulateInboundRequest(SQLModel):
     sender_phone: str = "5585988112233"
     sender_name: str = "Gerente Posto Messejana"
     message_text: str = "Cezar, o caixa 01 parou de passar cartão no Pinpad e a NFC-e deu erro de horário!"
+
+
+class CompanyComplianceUpdate(SQLModel):
+    legal_name: str
+    trade_name: str
+    cnpj: str
+    address: str
+    dpo_name: str
+    dpo_email: str
+    support_phone: str
+    business_hours: str = "Segunda a Sexta, 08h às 18h (Monitoramento automatizado 24x7)"
+    tracking_scripts_enabled: bool = False
+    meta_pixel_id: str = ""
+    analytics_id: str = ""
+    require_explicit_cookie_optin: bool = True
+
+
+class LgpdRequestCreate(SQLModel):
+    requester_name: str
+    contact_info: str
+    request_type: str = "OPT_OUT_WHATSAPP"
+    details: str = ""
+    consent_confirmed: bool = True
 
 
 class PCTelemetryPayload(SQLModel):

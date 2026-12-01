@@ -7,6 +7,55 @@ body {
 }
 
 /* ==========================================================================
+   Acessibilidade WCAG 2.1 AA: Skip-Link, Navegação por Teclado & Contraste
+   ========================================================================== */
+.skip-link {
+  position: absolute;
+  left: -9999px;
+  top: 0.75rem;
+  z-index: 9999;
+  padding: 0.6rem 1rem;
+  border-radius: 0.75rem;
+  background-color: #047857;
+  color: #ffffff;
+  font-weight: 700;
+  font-size: 0.8rem;
+}
+
+.skip-link:focus {
+  left: 0.75rem;
+  outline: 3px solid #34d399;
+  outline-offset: 2px;
+}
+
+a:focus-visible,
+button:focus-visible,
+input:focus-visible,
+select:focus-visible,
+textarea:focus-visible,
+[tabindex]:focus-visible {
+  outline: 2px solid #10b981 !important;
+  outline-offset: 2px !important;
+}
+
+/* Ajuste de contraste WCAG AA (≥ 4.5:1) no Modo Escuro */
+.text-slate-500 {
+  color: #94a3b8 !important;
+}
+
+.text-slate-400 {
+  color: #b4c3d6 !important;
+}
+
+.bg-emerald-600 {
+  background-color: #047857 !important;
+}
+
+.hover\:bg-emerald-500:hover {
+  background-color: #059669 !important;
+}
+
+/* ==========================================================================
    Modo Claro (Workspace Light Theme — html.theme-light)
    Adapta todas as superfícies, bordas, inputs e textos com alto contraste
    ========================================================================== */
@@ -119,11 +168,16 @@ html.theme-light .text-slate-300 {
 }
 
 html.theme-light .text-slate-400 {
-  color: #475569 !important;
+  color: #334155 !important;
 }
 
 html.theme-light .text-slate-500 {
-  color: #64748b !important;
+  color: #475569 !important;
+}
+
+html.theme-light .text-cyan-300,
+html.theme-light .text-cyan-400 {
+  color: #0e7490 !important;
 }
 
 html.theme-light .hover\:text-white:hover {
@@ -164,6 +218,8 @@ html.theme-light .text-purple-300 {
 }
 
 /* Preservar texto branco puro nos botões de ação primários/sólidos e seus filhos */
+html.theme-light .bg-emerald-700,
+html.theme-light .bg-emerald-700 *,
 html.theme-light .bg-emerald-600,
 html.theme-light .bg-emerald-600 *,
 html.theme-light .bg-emerald-600\/90,

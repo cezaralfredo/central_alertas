@@ -487,7 +487,7 @@ export default function WhatsAppDispatchPage() {
                       {/* eslint-disable-next-line @next/next/no-img-element */}
                       <img
                         src={qrDataUrl}
-                        alt="QR Code WhatsApp WAHA"
+                        alt="Código QR oficial para conectar sessão do WhatsApp via motor WAHA na QOS Tec"
                         className="w-56 h-56 object-contain"
                       />
                     </div>

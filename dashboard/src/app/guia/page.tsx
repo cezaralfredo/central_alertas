@@ -211,13 +211,16 @@ export default function VisualGuidePage() {
           </p>
         </div>
 
-        <div className="rounded-2xl overflow-hidden border border-slate-800 bg-slate-900 print-card">
+        <figure className="rounded-2xl overflow-hidden border border-slate-800 bg-slate-900 print-card">
           <img
             src="/images/camadas_posto_qos.jpg"
-            alt="Mapa Visual das 3 Camadas do Posto de Combustível: Pista, Rede Local e Nuvem com IA"
+            alt="Mapa Visual das 3 Camadas do Posto de Combustível: Pista com bombas e concentrador, Rede Local com servidor e PDV, e Nuvem Fiscal com SEFAZ-CE e IA"
             className="w-full h-auto object-cover"
           />
-        </div>
+          <figcaption className="px-4 py-2 text-[11px] text-slate-300 border-t border-slate-800 bg-slate-950/70">
+            © QOS Tec — Infográfico técnico autoral original, livre de direitos autorais de terceiros.
+          </figcaption>
+        </figure>
 
         <div className="grid grid-cols-1 md:grid-cols-3 gap-4 text-xs sm:text-sm">
           <div className="rounded-xl border border-slate-800 bg-slate-900/70 p-4 space-y-2 print-card">
@@ -304,13 +307,16 @@ export default function VisualGuidePage() {
           </p>
         </div>
 
-        <div className="rounded-2xl overflow-hidden border border-slate-800 bg-slate-900 print-card">
+        <figure className="rounded-2xl overflow-hidden border border-slate-800 bg-slate-900 print-card">
           <img
             src="/images/fluxo_alerta_ia.jpg"
-            alt="Fluxo de 4 passos: 1. Alerta, 2. IA Analisa, 3. Você Aprova, 4. Resolvido"
+            alt="Diagrama do Fluxo do Alerta Inteligente em 4 etapas: 1. Detecção do alerta no posto, 2. Análise da IA nas 3 camadas, 3. Aprovação humana em 1 clique, 4. Serviço normalizado"
             className="w-full h-auto object-cover"
           />
-        </div>
+          <figcaption className="px-4 py-2 text-[11px] text-slate-300 border-t border-slate-800 bg-slate-950/70">
+            © QOS Tec — Ilustração autoral licenciada para uso institucional da plataforma.
+          </figcaption>
+        </figure>
 
         {/* Security Guarantees */}
         <div className="grid grid-cols-1 md:grid-cols-3 gap-3 text-xs">

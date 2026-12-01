@@ -58,10 +58,13 @@ export default function LoginPage() {
 
         <form onSubmit={handleSubmit} className="space-y-4 text-xs sm:text-sm">
           <div>
-            <label className="block text-slate-400 text-xs font-medium mb-1">Usuário</label>
+            <label htmlFor="login-username" className="block text-slate-300 text-xs font-semibold mb-1">
+              Usuário Corporativo
+            </label>
             <div className="relative">
-              <User className="h-4 w-4 text-slate-500 absolute left-3 top-2.5" />
+              <User className="h-4 w-4 text-slate-400 absolute left-3 top-2.5" aria-hidden="true" />
               <input
+                id="login-username"
                 required
                 autoFocus
                 value={username}
@@ -73,10 +76,13 @@ export default function LoginPage() {
           </div>
 
           <div>
-            <label className="block text-slate-400 text-xs font-medium mb-1">Senha</label>
+            <label htmlFor="login-password" className="block text-slate-300 text-xs font-semibold mb-1">
+              Senha de Acesso
+            </label>
             <div className="relative">
-              <Lock className="h-4 w-4 text-slate-500 absolute left-3 top-2.5" />
+              <Lock className="h-4 w-4 text-slate-400 absolute left-3 top-2.5" aria-hidden="true" />
               <input
+                id="login-password"
                 required
                 type="password"
                 value={password}
@@ -87,21 +93,38 @@ export default function LoginPage() {
             </div>
           </div>
 
+          <p className="text-[11px] text-slate-300 leading-relaxed bg-slate-950/70 border border-slate-800 rounded-lg p-2.5">
+            🔒 <strong>Conformidade LGPD:</strong> coletamos apenas credenciais mínimas de acesso técnico. Ao entrar,
+            você concorda com nossos{" "}
+            <Link href="/termos" className="text-emerald-400 underline font-semibold">
+              Termos de Serviço
+            </Link>{" "}
+            e{" "}
+            <Link href="/privacidade" className="text-emerald-400 underline font-semibold">
+              Política de Privacidade
+            </Link>
+            .
+          </p>
+
           <button
             type="submit"
             disabled={loading}
-            className="w-full py-2.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 font-bold text-white transition disabled:opacity-50"
+            className="w-full py-2.5 rounded-lg bg-emerald-700 hover:bg-emerald-600 font-bold text-white transition disabled:opacity-50"
           >
             {loading ? "Autenticando..." : "Entrar na Central"}
           </button>
         </form>
 
-        <div className="pt-3 border-t border-slate-800 text-center">
+        <div className="pt-3 border-t border-slate-800 flex flex-wrap items-center justify-center gap-3 text-center">
           <Link
             href="/guia"
-            className="inline-flex items-center gap-1.5 text-xs text-emerald-400 hover:underline font-medium"
+            className="inline-flex items-center gap-1.5 text-xs text-emerald-400 hover:underline font-semibold"
           >
-            <BookOpen className="h-3.5 w-3.5" /> Acessar Guia Visual Público (Sem Login)
+            <BookOpen className="h-3.5 w-3.5" aria-hidden="true" /> Guia Visual Público
+          </Link>
+          <span className="text-slate-500">•</span>
+          <Link href="/conformidade" className="text-xs text-emerald-400 hover:underline font-semibold">
+            Central Meta &amp; LGPD
           </Link>
         </div>
       </div>

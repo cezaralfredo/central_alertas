@@ -460,6 +460,63 @@ def test_waha_qr_endpoints_and_jev_orchestrator_webhook(client: TestClient):
     assert real_msg.json()["processed"] is True
 
 
+def test_meta_lgpd_compliance_and_public_endpoints(client: TestClient):
+    # 1) Public compliance endpoint works without JWT (for Meta crawlers & visitors)
+    pub = client.get("/api/v1/public/compliance-info", headers={"Authorization": ""})
+    assert pub.status_code == 200
+    assert pub.json()["total_items"] == 17
+    assert pub.json()["compliant_items"] == 17
+    assert pub.json()["company"]["tracking_scripts_enabled"] is False
+
+    # 2) Public LGPD form requires explicit consent checkbox
+    no_consent = client.post(
+        "/api/v1/public/lgpd-requests",
+        json={
+            "requester_name": "João Titular",
+            "contact_info": "85999887766",
+            "request_type": "OPT_OUT_WHATSAPP",
+            "consent_confirmed": False,
+        },
+        headers={"Authorization": ""},
+    )
+    assert no_consent.status_code == 400
+
+    valid_req = client.post(
+        "/api/v1/public/lgpd-requests",
+        json={
+            "requester_name": "João Titular",
+            "contact_info": "85999887766",
+            "request_type": "OPT_OUT_WHATSAPP",
+            "consent_confirmed": True,
+        },
+        headers={"Authorization": ""},
+    )
+    assert valid_req.status_code == 200
+    assert valid_req.json()["protocol"].startswith("LGPD-")
+    req_id = valid_req.json()["request"]["id"]
+
+    # 3) Admin updates company CNPJ/address and resolves LGPD ticket
+    upd = client.put(
+        "/api/v1/compliance/company",
+        json={
+            "legal_name": "QOS Tecnologia Fortaleza Ltda.",
+            "trade_name": "QOS Tec NOC",
+            "cnpj": "12.345.678/0001-99",
+            "address": "Av. Santos Dumont, Fortaleza - CE",
+            "dpo_name": "DPO QOS",
+            "dpo_email": "dpo@anauedesign.com.br",
+            "support_phone": "+55 85 99999-0000",
+        },
+    )
+    assert upd.status_code == 200
+    assert upd.json()["company"]["cnpj"] == "12.345.678/0001-99"
+
+    res_ticket = client.post(f"/api/v1/compliance/lgpd-requests/{req_id}/resolve")
+    assert res_ticket.status_code == 200
+    assert res_ticket.json()["request"]["status"] == "COMPLETED"
+
+
+
 
 
 

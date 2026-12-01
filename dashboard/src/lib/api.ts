@@ -419,7 +419,9 @@ export async function apiFetch<T>(path: string, init?: RequestInit): Promise<T> 
 
   if (res.status === 401 && typeof window !== "undefined") {
     const cur = window.location.pathname;
-    if (cur !== "/login" && cur !== "/guia" && !cur.startsWith("/aprovar") && !path.includes("/auth/login")) {
+    const pubRoutes = ["/login", "/guia", "/aprovar", "/privacidade", "/termos", "/reembolso", "/acessibilidade", "/conformidade"];
+    const isPub = pubRoutes.some((p) => cur === p || cur.startsWith(`${p}/`));
+    if (!isPub && !path.includes("/auth/login")) {
       clearAuthSession();
       window.location.href = "/login";
     }

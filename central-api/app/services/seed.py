@@ -21,6 +21,7 @@ from app.models import (
     WhatsAppDispatchLog,
     JevConfig,
     JevInteractionLog,
+    CompanyComplianceConfig,
     utcnow,
 )
 from app.security.auth import hash_password
@@ -800,6 +801,24 @@ def _seed_extended_modules_if_empty(session: Session) -> None:
                 auto_replied=False,
                 engine_used="JEV_HYBRID_LOCAL",
                 status="HANDOFF_PENDING",
+            )
+        )
+        session.commit()
+
+    # 8. Seed CompanyComplianceConfig if empty
+    if not session.exec(select(CompanyComplianceConfig)).first():
+        session.add(
+            CompanyComplianceConfig(
+                legal_name="QOS Tecnologia e Automação Comercial Ltda.",
+                trade_name="QOS Tec • Automação & NOC para Postos",
+                cnpj="00.000.000/0001-00 (Editável em Conformidade & LGPD)",
+                address="Av. Santos Dumont, Aldeota — Fortaleza - CE, CEP 60150-160",
+                dpo_name="Encarregado de Dados (DPO) — QOS Tec",
+                dpo_email="privacidade@anauedesign.com.br",
+                support_phone="+55 (85) 99999-0000",
+                business_hours="Seg a Sex, 08h às 18h (NOC Automatizado 24x7)",
+                tracking_scripts_enabled=False,
+                require_explicit_cookie_optin=True,
             )
         )
         session.commit()

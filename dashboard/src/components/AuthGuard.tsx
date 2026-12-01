@@ -4,7 +4,16 @@ import { useEffect, useState } from "react";
 import { usePathname, useRouter } from "next/navigation";
 import { getStoredToken } from "@/lib/api";
 
-const PUBLIC_PATHS = ["/login", "/guia", "/aprovar"];
+const PUBLIC_PATHS = [
+  "/login",
+  "/guia",
+  "/aprovar",
+  "/privacidade",
+  "/termos",
+  "/reembolso",
+  "/acessibilidade",
+  "/conformidade",
+];
 
 export function AuthGuard({ children }: { children: React.ReactNode }) {
   const pathname = usePathname();
